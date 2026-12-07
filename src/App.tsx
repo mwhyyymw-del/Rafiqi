@@ -1,0 +1,393 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Loader2, Ban, MessageCircle } from 'lucide-react';
+import {
+  RAFIQI_LOGO_URL,
+  WHATSAPP_URL,
+} from './services/supabaseService';
+import {
+  fetchSiteSettings,
+  fetchStudentBootstrap,
+  setStudentAuthToken,
+  type StudentAuthResponse,
+} from './services/apiService';
+import type {
+  AppView,
+  Lesson,
+  MyBot,
+  PageId,
+  QuizRecord,
+  StudentDirectoryEntry,
+  StudentFile,
+  StudentNotification,
+  StudentProfile,
+  StudyPlanRecord,
+} from './types';
+import { LandingPage } from './components/LandingPage';
+import { AuthPage } from './components/AuthPage';
+import { OwnerAuthPage } from './components/OwnerAuthPage';
+import { OwnerDashboardPage } from './components/OwnerDashboardPage';
+import { HeaderNav } from './components/HeaderNav';
+import { StudentHomePage } from './components/StudentHomePage';
+import { BotChatPage } from './components/BotChatPage';
+import { LessonsPage } from './components/LessonsPage';
+import { QuizPage } from './components/QuizPage';
+import { StudyPlanPage } from './components/StudyPlanPage';
+import { StudentSettingsPage } from './components/StudentSettingsPage';
+import { AddLessonModal } from './components/AddLessonModal';
+import { UploadFileModal } from './components/UploadFileModal';
+
+export default function App() {
+  const [view, setView] = useState<AppView>('landing');
+  const [studentAuthInitialMode, setStudentAuthInitialMode] = useState<
+    'login' | 'signup'
+  >('login');
+  const [freeTrialDays, setFreeTrialDays] = useState<number>(7);
+
+  // Student Session & Isolated State (token held strictly in memory)
+  const [studentToken, setStudentToken] = useState<string | null>(null);
+  const [currentPage, setCurrentPage] = useState<PageId>('home');
+  const [selectedLessonId, setSelectedLessonId] = useState<string | null>(null);
+
+  const [profile, setProfile] = useState<StudentProfile | null>(null);
+  const [bot, setBot] = useState<MyBot | null>(null);
+  const [lessons, setLessons] = useState<Lesson[]>([]);
+  const [files, setFiles] = useState<StudentFile[]>([]);
+  const [quizzes, setQuizzes] = useState<QuizRecord[]>([]);
+  const [plans, setPlans] = useState<StudyPlanRecord[]>([]);
+  const [studentMeta, setStudentMeta] = useState<StudentDirectoryEntry | null>(
+    null
+  );
+  const [studentNotifications, setStudentNotifications] = useState<
+    StudentNotification[]
+  >([]);
+  const [suspendedError, setSuspendedError] = useState('');
+  const [loadingUserData, setLoadingUserData] = useState(false);
+
+  const [showAddLesson, setShowAddLesson] = useState(false);
+  const [showUploadFile, setShowUploadFile] = useState(false);
+
+  // Owner / Deputy Session State (held strictly in React memory)
+  const [ownerToken, setOwnerToken] = useState<string | null>(null);
+
+  const refreshSiteSettings = useCallback(() => {
+    fetchSiteSettings().then((s) => setFreeTrialDays(s.freeTrialDays));
+  }, []);
+
+  useEffect(() => {
+    refreshSiteSettings();
+  }, [refreshSiteSettings]);
+
+  const clearStudentState = useCallback(() => {
+    setStudentAuthToken(null);
+    setStudentToken(null);
+    setProfile(null);
+    setBot(null);
+    setLessons([]);
+    setFiles([]);
+    setQuizzes([]);
+    setPlans([]);
+    setStudentMeta(null);
+    setStudentNotifications([]);
+    setSuspendedError('');
+    setSelectedLessonId(null);
+    setCurrentPage('home');
+  }, []);
+
+  const handleStudentAuthenticated = useCallback(
+    async (auth: StudentAuthResponse) => {
+      setStudentAuthToken(auth.token);
+      setStudentToken(auth.token);
+      setStudentMeta(auth.student);
+      setProfile(auth.profile);
+      setBot(auth.bot);
+      setSuspendedError('');
+      setView('student-app');
+      setLoadingUserData(true);
+      try {
+        const boot = await fetchStudentBootstrap();
+        setProfile(boot.profile);
+        setBot(boot.bot);
+        setLessons(boot.lessons);
+        setFiles(boot.files);
+        setQuizzes(boot.quizzes);
+        setPlans(boot.plans);
+        setStudentMeta(boot.studentMeta);
+        setStudentNotifications(boot.notifications);
+        if (boot.lessons.length > 0) {
+          setSelectedLessonId(boot.lessons[0].id);
+        }
+      } catch (err) {
+        setSuspendedError(
+          err instanceof Error
+            ? err.message
+            : 'تعذر تحميل بيانات الطالب.'
+        );
+      } finally {
+        setLoadingUserData(false);
+      }
+    },
+    []
+  );
+
+  const handleNavigate = (page: PageId, lessonId?: string) => {
+    if (lessonId) {
+      setSelectedLessonId(lessonId);
+    }
+    setCurrentPage(page);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleStudentSignOut = () => {
+    clearStudentState();
+    setView('landing');
+    refreshSiteSettings();
+  };
+
+  const handleOwnerSignOut = () => {
+    setOwnerToken(null);
+    setView('landing');
+    refreshSiteSettings();
+  };
+
+  // 1. Landing Page (Default entry)
+  if (view === 'landing') {
+    return (
+      <LandingPage
+        freeTrialDays={freeTrialDays}
+        onOpenStudentAuth={(mode = 'login') => {
+          if (studentToken) {
+            setView('student-app');
+          } else {
+            setStudentAuthInitialMode(mode);
+            setView('student-auth');
+          }
+        }}
+        onOpenOwnerAuth={() => {
+          if (ownerToken) {
+            setView('owner-dashboard');
+          } else {
+            setView('owner-auth');
+          }
+        }}
+      />
+    );
+  }
+
+  // 2. Student Auth Page
+  if (view === 'student-auth' && !studentToken) {
+    return (
+      <AuthPage
+        initialMode={studentAuthInitialMode}
+        onBackToLanding={() => {
+          refreshSiteSettings();
+          setView('landing');
+        }}
+        onAuthenticated={handleStudentAuthenticated}
+      />
+    );
+  }
+
+  // 3. Owner & Deputy Auth Page
+  if (view === 'owner-auth' && !ownerToken) {
+    return (
+      <OwnerAuthPage
+        onBackToLanding={() => {
+          refreshSiteSettings();
+          setView('landing');
+        }}
+        onAuthenticated={(auth) => {
+          setOwnerToken(auth.token);
+          setView('owner-dashboard');
+        }}
+      />
+    );
+  }
+
+  // 4. Owner & Deputy Dashboard
+  if (view === 'owner-dashboard' && ownerToken) {
+    return (
+      <OwnerDashboardPage
+        token={ownerToken}
+        onTokenUpdated={(newTok) => setOwnerToken(newTok)}
+        onTrialDaysUpdated={(days) => setFreeTrialDays(days)}
+        onBackToLanding={() => {
+          refreshSiteSettings();
+          setView('landing');
+        }}
+        onSignOut={handleOwnerSignOut}
+      />
+    );
+  }
+
+  // 5. Suspended Student Gate
+  if (suspendedError) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <div className="max-w-md w-full rafiqi-card p-8 text-center space-y-4">
+          <div className="w-16 h-16 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center mx-auto">
+            <Ban className="w-8 h-8" />
+          </div>
+          <h1 className="text-2xl font-extrabold text-[#0F1B4C]">
+            الحساب موقوف مؤقتاً
+          </h1>
+          <p className="text-base text-[#0F1B4C]/80 leading-relaxed">
+            {suspendedError}
+          </p>
+          <div className="flex flex-col gap-3 pt-2">
+            <a
+              href={WHATSAPP_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[52px] rounded-2xl bg-[#25D366] text-white font-extrabold flex items-center justify-center gap-2"
+            >
+              <MessageCircle className="w-5 h-5" />
+              <span>تواصل عبر واتساب</span>
+            </a>
+            <button
+              type="button"
+              onClick={handleStudentSignOut}
+              className="min-h-[48px] rounded-2xl bg-slate-100 text-[#0F1B4C] font-bold cursor-pointer"
+            >
+              العودة للصفحة الرئيسية
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // 6. Authenticated Student App
+  if (!studentToken || loadingUserData || !profile || !bot) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center p-6 gap-4">
+        <img
+          src={RAFIQI_LOGO_URL}
+          alt="شعار رفيقي"
+          referrerPolicy="no-referrer"
+          className="w-20 h-20 rounded-3xl object-cover bg-white shadow-md"
+        />
+        <div className="flex items-center gap-2 text-[#0F1B4C] font-bold text-lg">
+          <Loader2 className="w-5 h-5 animate-spin text-[#1E2BD6]" />
+          <span>جاري تحميل دروسك وبياناتك الخاصة...</span>
+        </div>
+      </div>
+    );
+  }
+
+  const studentUserId = profile.userId;
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      <HeaderNav
+        currentPage={currentPage}
+        onNavigate={(page) => handleNavigate(page)}
+        onSignOut={handleStudentSignOut}
+      />
+
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-6">
+        {currentPage === 'home' && (
+          <StudentHomePage
+            profile={profile}
+            bot={bot}
+            lessons={lessons}
+            files={files}
+            notifications={studentNotifications}
+            onProfileUpdated={setProfile}
+            onNavigate={handleNavigate}
+            onOpenAddLesson={() => setShowAddLesson(true)}
+            onOpenUploadFile={() => setShowUploadFile(true)}
+          />
+        )}
+
+        {currentPage === 'chat' && (
+          <BotChatPage
+            userId={studentUserId}
+            bot={bot}
+            lessons={lessons}
+            files={files}
+            selectedLessonId={selectedLessonId}
+            onSelectLesson={setSelectedLessonId}
+            onNavigate={handleNavigate}
+            onOpenAddLesson={() => setShowAddLesson(true)}
+          />
+        )}
+
+        {currentPage === 'lessons' && (
+          <LessonsPage
+            userId={studentUserId}
+            lessons={lessons}
+            onLessonsChanged={setLessons}
+            onNavigate={handleNavigate}
+            onOpenAddLesson={() => setShowAddLesson(true)}
+          />
+        )}
+
+        {currentPage === 'quiz' && (
+          <QuizPage
+            userId={studentUserId}
+            lessons={lessons}
+            files={files}
+            quizzes={quizzes}
+            selectedLessonId={selectedLessonId}
+            onSelectLesson={setSelectedLessonId}
+            onQuizSaved={(record) => setQuizzes((prev) => [record, ...prev])}
+            onOpenAddLesson={() => setShowAddLesson(true)}
+          />
+        )}
+
+        {currentPage === 'study-plan' && (
+          <StudyPlanPage
+            userId={studentUserId}
+            lessons={lessons}
+            quizzes={quizzes}
+            plans={plans}
+            onPlansChanged={setPlans}
+            onOpenAddLesson={() => setShowAddLesson(true)}
+          />
+        )}
+
+        {currentPage === 'settings' && (
+          <StudentSettingsPage
+            profile={profile}
+            studentMeta={studentMeta}
+            notifications={studentNotifications}
+          />
+        )}
+      </main>
+
+      {showAddLesson && (
+        <AddLessonModal
+          userId={studentUserId}
+          onClose={() => setShowAddLesson(false)}
+          onLessonAdded={(lesson, openChat) => {
+            setLessons((prev) => [lesson, ...prev]);
+            setSelectedLessonId(lesson.id);
+            setShowAddLesson(false);
+            if (openChat) {
+              handleNavigate('chat', lesson.id);
+            }
+          }}
+        />
+      )}
+
+      {showUploadFile && (
+        <UploadFileModal
+          userId={studentUserId}
+          lessons={lessons}
+          onClose={() => setShowUploadFile(false)}
+          onFileSaved={(file, createdLesson) => {
+            setFiles((prev) => [file, ...prev]);
+            if (createdLesson) {
+              setLessons((prev) => [createdLesson, ...prev]);
+              setSelectedLessonId(createdLesson.id);
+              handleNavigate('chat', createdLesson.id);
+            } else if (file.lessonId) {
+              handleNavigate('chat', file.lessonId);
+            }
+            setShowUploadFile(false);
+          }}
+        />
+      )}
+    </div>
+  );
+}

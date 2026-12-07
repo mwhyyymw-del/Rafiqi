@@ -1,0 +1,95 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --rafiqi-primary: #1E2BD6;
+    --rafiqi-secondary: #7C3AED;
+    --rafiqi-accent: #FFC107;
+    --rafiqi-text: #0F1B4C;
+    --rafiqi-bg-start: #AED6F1;
+    --rafiqi-bg-end: #C4B5FD;
+  }
+
+  html {
+    direction: rtl;
+    font-family: 'Tajawal', 'Cairo', system-ui, -apple-system, sans-serif;
+    color: #0F1B4C;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: linear-gradient(155deg, #AED6F1 0%, #C4B5FD 100%);
+    background-attachment: fixed;
+    color: #0F1B4C;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: 'Cairo', 'Tajawal', system-ui, sans-serif;
+    text-wrap: balance;
+  }
+}
+
+.rafiqi-card {
+  background-color: #FFFFFF;
+  border-radius: 1.5rem;
+  box-shadow: 0 12px 32px -12px rgba(15, 27, 76, 0.14);
+}
+
+.rafiqi-btn-primary {
+  background-color: #1E2BD6;
+  color: #FFFFFF;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+}
+
+.rafiqi-btn-primary:hover:not(:disabled) {
+  background-color: #1723B5;
+}
+
+.rafiqi-btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.rafiqi-btn-gold {
+  background-color: #FFC107;
+  color: #0F1B4C;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+}
+
+.rafiqi-btn-gold:hover:not(:disabled) {
+  background-color: #F5B500;
+}
+
+.rafiqi-btn-gold:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.perspective-1000 {
+  perspective: 1000px;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+}
+
+.rotate-y-180 {
+  transform: rotateY(180deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "رفيقي - Rafiqi",
+  "description": "مساعدك الدراسي الذكي الشخصي باللغة العربية: أضف دروس الفيديو والملفات، تحاور مع بوتك الخاص كتابةً وصوتاً، واختبر نفسك مع خطة مراجعة أسبوعية.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
