@@ -10,6 +10,13 @@ import {
   setStudentAuthToken,
   type StudentAuthResponse,
 } from './services/apiService';
+import {
+  clearAuthSession,
+  readAuthSession,
+  saveAuthSession,
+  updateStoredUser,
+  type StoredStudentUser,
+} from './services/sessionStorage';
 import type {
   AppView,
   Lesson,
@@ -37,37 +44,76 @@ import { AddLessonModal } from './components/AddLessonModal';
 import { UploadFileModal } from './components/UploadFileModal';
 
 export default function App() {
-  const [view, setView] = useState<AppView>('landing');
+  const [initialSession] = useState(() => {
+    const saved = readAuthSession();
+    if (saved?.role === 'student' && saved.token) {
+      setStudentAuthToken(saved.token);
+    }
+    return saved;
+  });
+
+  const initialStudentUser =
+    initialSession?.role === 'student'
+      ? (initialSession.user as Partial<StoredStudentUser>)
+      : null;
+
+  const initialOwnerToken =
+    initialSession &&
+    (initialSession.role === 'owner' || initialSession.role === 'deputy')
+      ? initialSession.token
+      : null;
+
+  const [view, setView] = useState<AppView>(() => {
+    if (initialSession?.role === 'student' && initialSession.token) {
+      return 'student-app';
+    }
+    if (initialOwnerToken) {
+      return 'owner-dashboard';
+    }
+    return 'landing';
+  });
   const [studentAuthInitialMode, setStudentAuthInitialMode] = useState<
     'login' | 'signup'
   >('login');
   const [freeTrialDays, setFreeTrialDays] = useState<number>(7);
 
-  // Student Session & Isolated State (token held strictly in memory)
-  const [studentToken, setStudentToken] = useState<string | null>(null);
+  // Student Session & Isolated State (persisted in localStorage until explicit logout)
+  const [studentToken, setStudentToken] = useState<string | null>(() =>
+    initialSession?.role === 'student' ? initialSession.token : null
+  );
   const [currentPage, setCurrentPage] = useState<PageId>('home');
   const [selectedLessonId, setSelectedLessonId] = useState<string | null>(null);
 
-  const [profile, setProfile] = useState<StudentProfile | null>(null);
-  const [bot, setBot] = useState<MyBot | null>(null);
+  const [profile, setProfile] = useState<StudentProfile | null>(
+    () => initialStudentUser?.profile || null
+  );
+  const [bot, setBot] = useState<MyBot | null>(
+    () => initialStudentUser?.bot || null
+  );
   const [lessons, setLessons] = useState<Lesson[]>([]);
   const [files, setFiles] = useState<StudentFile[]>([]);
   const [quizzes, setQuizzes] = useState<QuizRecord[]>([]);
   const [plans, setPlans] = useState<StudyPlanRecord[]>([]);
   const [studentMeta, setStudentMeta] = useState<StudentDirectoryEntry | null>(
-    null
+    () => initialStudentUser?.student || null
   );
   const [studentNotifications, setStudentNotifications] = useState<
     StudentNotification[]
   >([]);
   const [suspendedError, setSuspendedError] = useState('');
-  const [loadingUserData, setLoadingUserData] = useState(false);
+  const [loadingUserData, setLoadingUserData] = useState<boolean>(
+    () =>
+      initialSession?.role === 'student' &&
+      !(initialStudentUser?.profile && initialStudentUser?.bot)
+  );
 
   const [showAddLesson, setShowAddLesson] = useState(false);
   const [showUploadFile, setShowUploadFile] = useState(false);
 
-  // Owner / Deputy Session State (held strictly in React memory)
-  const [ownerToken, setOwnerToken] = useState<string | null>(null);
+  // Owner / Deputy Session State (persisted in localStorage until explicit logout)
+  const [ownerToken, setOwnerToken] = useState<string | null>(
+    () => initialOwnerToken
+  );
 
   const refreshSiteSettings = useCallback(() => {
     fetchSiteSettings().then((s) => setFreeTrialDays(s.freeTrialDays));
@@ -76,6 +122,48 @@ export default function App() {
   useEffect(() => {
     refreshSiteSettings();
   }, [refreshSiteSettings]);
+
+  const loadStudentBootstrapData = useCallback(async () => {
+    try {
+      const boot = await fetchStudentBootstrap();
+      setProfile(boot.profile);
+      setBot(boot.bot);
+      setLessons(boot.lessons);
+      setFiles(boot.files);
+      setQuizzes(boot.quizzes);
+      setPlans(boot.plans);
+      setStudentMeta(boot.studentMeta);
+      setStudentNotifications(boot.notifications);
+      if (boot.lessons.length > 0) {
+        setSelectedLessonId((prev) => prev || boot.lessons[0].id);
+      }
+      if (boot.studentMeta) {
+        updateStoredUser({
+          id: boot.studentMeta.id,
+          username: boot.studentMeta.username,
+          email: boot.studentMeta.email,
+          student: boot.studentMeta,
+          profile: boot.profile,
+          bot: boot.bot,
+        });
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'تعذر تحميل بيانات الطالب.';
+      if (msg.includes('إيقاف')) {
+        setSuspendedError(msg);
+      }
+    } finally {
+      setLoadingUserData(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (initialSession?.role === 'student' && initialSession.token) {
+      setStudentAuthToken(initialSession.token);
+      loadStudentBootstrapData();
+    }
+  }, [initialSession, loadStudentBootstrapData]);
 
   const clearStudentState = useCallback(() => {
     setStudentAuthToken(null);
@@ -95,6 +183,18 @@ export default function App() {
 
   const handleStudentAuthenticated = useCallback(
     async (auth: StudentAuthResponse) => {
+      saveAuthSession({
+        user: {
+          id: auth.student.id,
+          username: auth.student.username,
+          email: auth.student.email,
+          student: auth.student,
+          profile: auth.profile,
+          bot: auth.bot,
+        },
+        role: 'student',
+        token: auth.token,
+      });
       setStudentAuthToken(auth.token);
       setStudentToken(auth.token);
       setStudentMeta(auth.student);
@@ -102,31 +202,10 @@ export default function App() {
       setBot(auth.bot);
       setSuspendedError('');
       setView('student-app');
-      setLoadingUserData(true);
-      try {
-        const boot = await fetchStudentBootstrap();
-        setProfile(boot.profile);
-        setBot(boot.bot);
-        setLessons(boot.lessons);
-        setFiles(boot.files);
-        setQuizzes(boot.quizzes);
-        setPlans(boot.plans);
-        setStudentMeta(boot.studentMeta);
-        setStudentNotifications(boot.notifications);
-        if (boot.lessons.length > 0) {
-          setSelectedLessonId(boot.lessons[0].id);
-        }
-      } catch (err) {
-        const msg =
-          err instanceof Error ? err.message : 'تعذر تحميل بيانات الطالب.';
-        if (msg.includes('إيقاف')) {
-          setSuspendedError(msg);
-        }
-      } finally {
-        setLoadingUserData(false);
-      }
+      setLoadingUserData(false);
+      await loadStudentBootstrapData();
     },
-    []
+    [loadStudentBootstrapData]
   );
 
   const handleNavigate = (page: PageId, lessonId?: string) => {
@@ -138,18 +217,35 @@ export default function App() {
   };
 
   const handleStudentSignOut = () => {
+    clearAuthSession();
     clearStudentState();
     setView('landing');
     refreshSiteSettings();
   };
 
   const handleOwnerSignOut = () => {
+    clearAuthSession();
     setOwnerToken(null);
     setView('landing');
     refreshSiteSettings();
   };
 
-  // 1. Landing Page (Default entry)
+  const handleStudentProfileUpdated = useCallback(
+    (updatedProfile: StudentProfile) => {
+      setProfile(updatedProfile);
+      const current = readAuthSession();
+      if (current?.role === 'student') {
+        const prevUser = current.user as StoredStudentUser;
+        updateStoredUser({
+          ...prevUser,
+          profile: updatedProfile,
+        });
+      }
+    },
+    []
+  );
+
+  // 1. Landing Page (Default entry when no saved session)
   if (view === 'landing') {
     return (
       <LandingPage
@@ -196,6 +292,14 @@ export default function App() {
           setView('landing');
         }}
         onAuthenticated={(auth) => {
+          saveAuthSession({
+            user: {
+              username: auth.username,
+              role: auth.role,
+            },
+            role: auth.role,
+            token: auth.token,
+          });
           setOwnerToken(auth.token);
           setView('owner-dashboard');
         }}
@@ -208,8 +312,18 @@ export default function App() {
     return (
       <OwnerDashboardPage
         token={ownerToken}
-        onTokenUpdated={(newTok) => setOwnerToken(newTok)}
-        onTrialDaysUpdated={(days) => setFreeTrialDays(days)}
+        onTokenUpdated={(newTok, newUsername) => {
+          setOwnerToken(newTok);
+          saveAuthSession({
+            user: {
+              username: newUsername,
+              role: 'owner',
+            },
+            role: 'owner',
+            token: newTok,
+          });
+        }}
+        onTrialDaysUpdated={setFreeTrialDays}
         onBackToLanding={() => {
           refreshSiteSettings();
           setView('landing');
@@ -248,7 +362,7 @@ export default function App() {
               onClick={handleStudentSignOut}
               className="min-h-[48px] rounded-2xl bg-slate-100 text-[#0F1B4C] font-bold cursor-pointer"
             >
-              العودة للصفحة الرئيسية
+              تسجيل خروج
             </button>
           </div>
         </div>
@@ -292,7 +406,7 @@ export default function App() {
             lessons={lessons}
             files={files}
             notifications={studentNotifications}
-            onProfileUpdated={setProfile}
+            onProfileUpdated={handleStudentProfileUpdated}
             onNavigate={handleNavigate}
             onOpenAddLesson={() => setShowAddLesson(true)}
             onOpenUploadFile={() => setShowUploadFile(true)}

@@ -351,7 +351,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
               className="min-h-[44px] px-3.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-bold text-sm flex items-center gap-1.5 cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
-              <span>خروج</span>
+              <span>تسجيل خروج</span>
             </button>
           </div>
         </div>

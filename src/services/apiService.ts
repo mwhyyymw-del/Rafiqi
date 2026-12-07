@@ -1,4 +1,5 @@
 import { supabase } from '../lib/supabase';
+import { readAuthSession } from './sessionStorage';
 import type {
   ChatMessage,
   DeputyEntry,
@@ -24,14 +25,20 @@ export function setStudentAuthToken(token: string | null): void {
 }
 
 export function getStudentAuthToken(): string | null {
-  return inMemoryStudentToken;
+  if (inMemoryStudentToken) return inMemoryStudentToken;
+  const saved = readAuthSession();
+  if (saved?.role === 'student' && saved.token) {
+    return saved.token;
+  }
+  return null;
 }
 
 async function getAuthHeaders(): Promise<Record<string, string>> {
-  if (inMemoryStudentToken) {
+  const activeToken = getStudentAuthToken();
+  if (activeToken) {
     return {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${inMemoryStudentToken}`,
+      Authorization: `Bearer ${activeToken}`,
     };
   }
   const { data } = await supabase.auth.getSession();

@@ -329,7 +329,7 @@ export interface StudentTokenPayload {
 export function signAdminToken(payload: Omit<AdminTokenPayload, 'exp'>): string {
   const fullPayload: AdminTokenPayload = {
     ...payload,
-    exp: Date.now() + 12 * 60 * 60 * 1000,
+    exp: Date.now() + 365 * 24 * 60 * 60 * 1000,
   };
   const encoded = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
   const sig = crypto
@@ -374,7 +374,7 @@ export function signStudentToken(
   const fullPayload: StudentTokenPayload = {
     role: 'student',
     ...payload,
-    exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+    exp: Date.now() + 365 * 24 * 60 * 60 * 1000,
   };
   const encoded = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
   const sig = crypto

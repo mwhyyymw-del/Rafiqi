@@ -85,7 +85,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
               className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0F1B4C]/5 hover:bg-red-50 text-[#0F1B4C] hover:text-red-700 font-bold text-sm flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
-              <span>خروج</span>
+              <span>تسجيل خروج</span>
             </button>
           </div>
         </div>
