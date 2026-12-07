@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import type { Request, Response, NextFunction, Express } from 'express';
 import crypto from 'crypto';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createClient } from '@supabase/supabase-js';
 import {
   hashPassword,
@@ -238,7 +238,7 @@ function ensureProfileAndBotInStore(
   let bot = store.studentBots[student.id];
   if (!bot) {
     bot = {
-      id: `bot-${student.id}`,
+      id: crypto.randomUUID(),
       userId: student.id,
       botName: 'رفيقي الشخصي',
       greeting: `أهلاً ${profile.fullName}! أنا رفيقي الخاص بك، أساعدك في فهم دروسك وملفاتك فقط.`,
@@ -349,10 +349,55 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
       message: 'تم تجاوز حد الطلبات مؤقتاً، يرجى المحاولة بعد قليل.',
     };
   }
+  if (msg.includes('UNAVAILABLE') || msg.includes('503')) {
+    return {
+      status: 503,
+      message: 'خادم الذكاء الاصطناعي مزدحم حالياً، يرجى المحاولة بعد لحظات.',
+    };
+  }
   return {
     status: 500,
     message: 'حدث خطأ أثناء معالجة طلبك. يرجى المحاولة مرة أخرى.',
   };
+}
+
+async function generateWithRetry(
+  params: Parameters<typeof ai.models.generateContent>[0],
+  useTtsClient = false
+) {
+  const client = useTtsClient ? ttsAi : ai;
+  let currentParams = params;
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await client.models.generateContent(currentParams);
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        (msg.includes('INVALID_ARGUMENT') || msg.includes('400')) &&
+        currentParams.config?.thinkingConfig
+      ) {
+        const nextConfig = { ...currentParams.config };
+        delete nextConfig.thinkingConfig;
+        currentParams = { ...currentParams, config: nextConfig };
+        continue;
+      }
+      const isTransient =
+        msg.includes('429') ||
+        msg.includes('500') ||
+        msg.includes('503') ||
+        msg.includes('INTERNAL') ||
+        msg.includes('UNAVAILABLE') ||
+        msg.includes('RESOURCE_EXHAUSTED') ||
+        msg.includes('fetch');
+      if (!isTransient || attempt === 2) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 400 * Math.pow(2, attempt)));
+    }
+  }
+  throw lastErr;
 }
 
 function addDaysIso(days: number): string {
@@ -403,12 +448,21 @@ export function createExpressApiApp(): Express {
       ),
       keyFormat: supabaseDiag.keyFormat,
       tablesReady: supabaseDiag.allTablesReady,
+      tableStatus: supabaseDiag.tableStatus,
     });
   });
 
-  // Hydrate store from Supabase on cold starts / serverless invocations
-  app.use('/api', async (_req: Request, _res: Response, next: NextFunction) => {
-    await hydrateStoreFromSupabase();
+  // Hydrate store from Supabase on cold starts and cross-lambda auth/admin/bootstrap requests
+  app.use('/api', async (req: Request, _res: Response, next: NextFunction) => {
+    const forceFresh =
+      req.path === '/site-settings' ||
+      req.path === '/student-data/bootstrap' ||
+      req.path.startsWith('/students/') ||
+      req.path.startsWith('/owner/') ||
+      req.method === 'PUT' ||
+      req.method === 'PATCH' ||
+      req.method === 'DELETE';
+    await hydrateStoreFromSupabase(forceFresh);
     next();
   });
 
@@ -715,7 +769,7 @@ export function createExpressApiApp(): Express {
             avatarUrl: DEFAULT_AVATAR_URL,
           };
           bot = {
-            id: `bot-${userId}`,
+            id: crypto.randomUUID(),
             userId,
             botName: 'رفيقي الشخصي',
             greeting: `أهلاً ${profile.fullName}! أنا رفيقي الخاص بك، أساعدك في فهم دروسك وملفاتك فقط.`,
@@ -1709,11 +1763,12 @@ export function createExpressApiApp(): Express {
 2. "summary": ملخص تعليمي منظم ومفيد لما يتناوله الدرس باللغة العربية (3-5 جمل مركزة).
 3. "studyContent": نص دراسي منظم يتضمن المفاهيم الأساسية والنقاط المهمة المستفادة من عنوان الدرس وملاحظات الطالب وموضوعه التعليمي ليكون مرجعاً للبوت لاحقاً.`;
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry({
           model: 'gemini-4-hydrogen',
           contents: prompt,
           config: {
             responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             responseSchema: {
               type: Type.OBJECT,
               properties: {
@@ -1726,7 +1781,11 @@ export function createExpressApiApp(): Express {
           },
         });
 
-        const parsedJson = JSON.parse((response.text || '{}').trim()) as {
+        const rawLessonText = (response.text || '{}')
+          .trim()
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '');
+        const parsedJson = JSON.parse(rawLessonText) as {
           title?: string;
           summary?: string;
           studyContent?: string;
@@ -1837,11 +1896,12 @@ export function createExpressApiApp(): Express {
           });
         }
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry({
           model: 'gemini-4-hydrogen',
           contents: { parts },
           config: {
             responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             responseSchema: {
               type: Type.OBJECT,
               properties: {
@@ -1854,7 +1914,11 @@ export function createExpressApiApp(): Express {
           },
         });
 
-        const parsedJson = JSON.parse((response.text || '{}').trim()) as {
+        const rawFileText = (response.text || '{}')
+          .trim()
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '');
+        const parsedJson = JSON.parse(rawFileText) as {
           suggestedTitle?: string;
           summary?: string;
           extractedText?: string;
@@ -1979,11 +2043,12 @@ ${filesContext ? `--- الملفات والصور المرفوعة من الطا
           ? `${conversationText}\nالطالب: ${message}\nرفيقي:`
           : `الطالب: ${message}`;
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry({
           model: 'gemini-4-hydrogen',
           contents: fullPrompt,
           config: {
             systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           },
         });
 
@@ -2050,11 +2115,12 @@ ${filesText}
 - السؤال 5 بمستوى: "صعب"
 - لكل سؤال 4 خيارات واضحة ومختلفة (options)، ورقم الإجابة الصحيحة (correctIndex من 0 إلى 3)، وشرح مختصر للإجابة من الدرس (explanation).`;
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry({
           model: 'gemini-4-hydrogen',
           contents: prompt,
           config: {
             responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             responseSchema: {
               type: Type.OBJECT,
               properties: {
@@ -2087,7 +2153,11 @@ ${filesText}
           },
         });
 
-        const parsed = JSON.parse((response.text || '{}').trim()) as {
+        const rawQuizText = (response.text || '{}')
+          .trim()
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '');
+        const parsed = JSON.parse(rawQuizText) as {
           questions?: Array<{
             question: string;
             difficulty: string;
@@ -2154,11 +2224,12 @@ ${filesText}
 - "back": الإجابة أو الشرح الدقيق من الدرس.
 - "hint": تلميح سريع من كلمة أو جملة قصيرة.`;
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry({
           model: 'gemini-4-hydrogen',
           contents: prompt,
           config: {
             responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             responseSchema: {
               type: Type.OBJECT,
               properties: {
@@ -2180,7 +2251,11 @@ ${filesText}
           },
         });
 
-        const parsed = JSON.parse((response.text || '{}').trim()) as {
+        const rawCardsText = (response.text || '{}')
+          .trim()
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '');
+        const parsed = JSON.parse(rawCardsText) as {
           cards?: Array<{ front: string; back: string; hint: string }>;
         };
 
@@ -2262,11 +2337,12 @@ ${quizList || 'لم يجرِ اختبارات بعد.'}
   - "duration": المدة المقترحة (مثلاً: 25 دقيقة).
   - "isOldLessonReminder": قيمة منطقية (true إذا كان تذكيراً بدرس قديم).`;
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry({
           model: 'gemini-4-hydrogen',
           contents: prompt,
           config: {
             responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             responseSchema: {
               type: Type.OBJECT,
               properties: {
@@ -2297,7 +2373,11 @@ ${quizList || 'لم يجرِ اختبارات بعد.'}
           },
         });
 
-        const parsed = JSON.parse((response.text || '{}').trim()) as {
+        const rawPlanText = (response.text || '{}')
+          .trim()
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '');
+        const parsed = JSON.parse(rawPlanText) as {
           summaryNote?: string;
           days?: Array<{
             day: string;
@@ -2342,7 +2422,7 @@ ${quizList || 'لم يجرِ اختبارات بعد.'}
           return;
         }
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry({
           model: 'gemini-3.5-transcribe',
           contents: {
             parts: [
@@ -2391,8 +2471,9 @@ ${quizList || 'لم يجرِ اختبارات بعد.'}
           .slice(0, 1200)
           .trim();
 
-        const response = await ttsAi.models.generateContent({
-          model: 'gemini-3.8-flash-lite-tts',
+        const response = await generateWithRetry(
+          {
+            model: 'gemini-3.8-flash-lite-tts',
           contents: [
             {
               role: 'user',
@@ -2415,7 +2496,9 @@ ${quizList || 'لم يجرِ اختبارات بعد.'}
               },
             },
           },
-        });
+          },
+          true
+        );
 
         const base64Audio =
           response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;

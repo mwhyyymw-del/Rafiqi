@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { createClient } from '@supabase/supabase-js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
@@ -24,6 +25,13 @@ const SUPABASE_SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim(
 let adminClient: SupabaseClient | null = null;
 let lastSyncTime = 0;
 let warnedPublishableKey = false;
+
+function isUuid(val: unknown): val is string {
+  return (
+    typeof val === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val)
+  );
+}
 
 export function getServiceKeyFormat():
   | 'missing'
@@ -52,8 +60,28 @@ function getSupabaseAdmin(): SupabaseClient | null {
     return null;
   }
   if (!adminClient) {
+    const isOpaqueSecret = SUPABASE_SERVICE_KEY.startsWith('sb_secret_');
     adminClient = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, {
       auth: { persistSession: false, autoRefreshToken: false },
+      ...(isOpaqueSecret
+        ? {
+            global: {
+              fetch: (input, init) => {
+                const headers = new Headers(init?.headers);
+                if (
+                  headers.get('Authorization') ===
+                  `Bearer ${SUPABASE_SERVICE_KEY}`
+                ) {
+                  headers.delete('Authorization');
+                }
+                if (!headers.has('apikey')) {
+                  headers.set('apikey', SUPABASE_SERVICE_KEY);
+                }
+                return fetch(input, { ...init, headers });
+              },
+            },
+          }
+        : {}),
     });
   }
   return adminClient;
@@ -86,13 +114,20 @@ async function adaptiveUpsert(
   client: SupabaseClient,
   table: string,
   initialPayload: RawRow
-): Promise<void> {
+): Promise<boolean> {
   let payload: RawRow = { ...initialPayload };
   const triedSwaps = new Set<string>();
 
-  for (let attempt = 0; attempt < 10; attempt++) {
+  for (let attempt = 0; attempt < 12; attempt++) {
     const { error } = await client.from(table).upsert(payload);
-    if (!error) return;
+    if (!error) return true;
+
+    if (error.code === '22P02' && payload.id && !isUuid(payload.id)) {
+      const nextPayload = { ...payload };
+      nextPayload.id = crypto.randomUUID();
+      payload = nextPayload;
+      continue;
+    }
 
     const missingMatch = error.message?.match(
       /Could not find the '([^']+)' column/
@@ -120,35 +155,52 @@ async function adaptiveUpsert(
       payload = nextPayload;
       continue;
     }
-    return;
+
+    console.error(
+      `Supabase upsert error [${table}]:`,
+      error.code || 'unknown',
+      error.message
+    );
+    return false;
   }
+  return false;
 }
+
+const ALL_TABLES = [
+  'site_settings',
+  'owners',
+  'deputies',
+  'profiles',
+  'my_bot',
+  'lessons',
+  'my_files',
+  'chats',
+  'quizzes',
+  'study_plan',
+  'subscriptions',
+  'notifications',
+] as const;
 
 export async function checkSupabaseTables(): Promise<{
   keyFormat: string;
   allTablesReady: boolean;
+  tableStatus: Record<string, string>;
 }> {
   const keyFormat = getServiceKeyFormat();
   const client = getSupabaseAdmin();
   if (!client) {
-    return { keyFormat, allTablesReady: false };
+    return { keyFormat, allTablesReady: false, tableStatus: {} };
   }
-  const coreTables = [
-    'profiles',
-    'my_bot',
-    'lessons',
-    'my_files',
-    'chats',
-    'quizzes',
-    'study_plan',
-  ];
-  const results = await Promise.all(
-    coreTables.map(async (table) => {
-      const { error } = await client.from(table).select('*').limit(1);
-      return !error;
+  const entries = await Promise.all(
+    ALL_TABLES.map(async (table) => {
+      const { error, status } = await client.from(table).select('*').limit(1);
+      if (!error) return [table, 'ok'] as const;
+      return [table, error.code || `http_${status || 'err'}`] as const;
     })
   );
-  return { keyFormat, allTablesReady: results.every(Boolean) };
+  const tableStatus = Object.fromEntries(entries);
+  const allTablesReady = entries.every(([, state]) => state === 'ok');
+  return { keyFormat, allTablesReady, tableStatus };
 }
 
 function s(val: unknown, fallback = ''): string {
@@ -163,7 +215,7 @@ export async function hydrateStoreFromSupabase(
   if (!client) return local;
 
   const now = Date.now();
-  if (!force && now - lastSyncTime < 4000) {
+  if (!force && now - lastSyncTime < 3500) {
     return local;
   }
 
@@ -515,7 +567,7 @@ export async function syncStudentAndBot(
   // Ensure auth.users record exists if profiles has FK to auth.users, with email_confirm: true (no email sent)
   if (plainPassword && student.email) {
     try {
-      await client.auth.admin.createUser({
+      const { error: authErr } = await client.auth.admin.createUser({
         id: student.id,
         email: student.email,
         password: plainPassword,
@@ -525,8 +577,15 @@ export async function syncStudentAndBot(
           age: student.age,
         },
       });
-    } catch {
-      // Ignore if user already exists or auth admin is unavailable
+      if (
+        authErr &&
+        !authErr.message?.toLowerCase().includes('already') &&
+        !authErr.message?.toLowerCase().includes('exists')
+      ) {
+        console.warn('Supabase auth.admin.createUser notice:', authErr.message);
+      }
+    } catch (err) {
+      console.warn('Supabase auth.admin.createUser exception:', err);
     }
   }
 
@@ -544,9 +603,18 @@ export async function syncStudentAndBot(
     expires_at: student.expiresAt,
     created_at: student.createdAt,
   });
+
   if (bot) {
+    const { data: existingBot } = await client
+      .from('my_bot')
+      .select('id')
+      .eq('user_id', bot.userId)
+      .limit(1);
+    const botId =
+      existingBot?.[0]?.id ?? (isUuid(bot.id) ? bot.id : crypto.randomUUID());
+
     await adaptiveUpsert(client, 'my_bot', {
-      id: bot.id,
+      id: botId,
       user_id: bot.userId,
       bot_name: bot.botName,
       greeting: bot.greeting,

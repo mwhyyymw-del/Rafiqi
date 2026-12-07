@@ -17,8 +17,6 @@ import {
 import {
   generateFlashcards,
   sendBotChat,
-  synthesizeSpeech,
-  transcribeAudio,
 } from '../services/apiService';
 import {
   fetchChats,
@@ -51,6 +49,7 @@ interface SpeechRecognitionAlternativeLike {
 }
 
 interface SpeechRecognitionResultLike {
+  isFinal?: boolean;
   [index: number]: SpeechRecognitionAlternativeLike;
 }
 
@@ -58,14 +57,19 @@ interface SpeechRecognitionEventLike {
   results: ArrayLike<SpeechRecognitionResultLike>;
 }
 
+interface SpeechRecognitionErrorEventLike {
+  error?: string;
+}
+
 interface SpeechRecognitionLike {
   lang: string;
+  continuous: boolean;
   interimResults: boolean;
   maxAlternatives: number;
   start: () => void;
   stop: () => void;
   onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
-  onerror: (() => void) | null;
+  onerror: ((ev: SpeechRecognitionErrorEventLike) => void) | null;
   onend: (() => void) | null;
 }
 
@@ -86,14 +90,11 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
   const [sending, setSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Voice recording state
+  // Voice recording state (Web Speech API ar-SA + Browser Speech Synthesis)
   const [isRecording, setIsRecording] = useState(false);
-  const [transcribing, setTranscribing] = useState(false);
+  const [voiceTranscript, setVoiceTranscript] = useState('');
   const [playingMsgId, setPlayingMsgId] = useState<string | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
-  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
 
   // Flashcards modal state
   const [flashcards, setFlashcards] = useState<Flashcard[] | null>(null);
@@ -135,37 +136,51 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, sending]);
 
-  const playBotVoice = async (msgId: string, text: string) => {
-    if (audioPlayerRef.current) {
-      audioPlayerRef.current.pause();
-      audioPlayerRef.current = null;
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  const playBotVoice = (msgId: string, text: string) => {
+    if (!('speechSynthesis' in window)) {
+      setErrorMsg('المتصفح لا يدعم القراءة الصوتية للردود.');
+      return;
     }
+
+    window.speechSynthesis.cancel();
+
     if (playingMsgId === msgId) {
       setPlayingMsgId(null);
       return;
     }
 
-    setPlayingMsgId(msgId);
-    try {
-      const { audioBase64, mimeType } = await synthesizeSpeech({ text });
-      const audio = new Audio(`data:${mimeType};base64,${audioBase64}`);
-      audioPlayerRef.current = audio;
-      audio.onended = () => setPlayingMsgId(null);
-      audio.onerror = () => setPlayingMsgId(null);
-      await audio.play();
-    } catch {
-      // Fallback to browser Web Speech Synthesis in Arabic if TTS endpoint fails
-      if ('speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(text);
-        utter.lang = 'ar-SA';
-        utter.onend = () => setPlayingMsgId(null);
-        utter.onerror = () => setPlayingMsgId(null);
-        window.speechSynthesis.speak(utter);
-      } else {
-        setPlayingMsgId(null);
-      }
+    const cleanSpeechText = text.replace(/[*#_`~]/g, ' ').trim();
+    if (!cleanSpeechText) return;
+
+    const utter = new SpeechSynthesisUtterance(cleanSpeechText);
+    utter.lang = 'ar-SA';
+    const voices = window.speechSynthesis.getVoices();
+    const arabicVoice = voices.find((v) =>
+      v.lang.toLowerCase().startsWith('ar')
+    );
+    if (arabicVoice) {
+      utter.voice = arabicVoice;
     }
+    utter.onend = () => setPlayingMsgId(null);
+    utter.onerror = () => setPlayingMsgId(null);
+
+    setPlayingMsgId(msgId);
+    window.speechSynthesis.speak(utter);
   };
 
   const handleSendMessage = async (
@@ -221,61 +236,12 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
     }
   };
 
-  const startVoiceCapture = async () => {
+  const startVoiceCapture = () => {
     setErrorMsg('');
 
-    // Prefer MediaRecorder + Gemini 3.5 Transcribe for reliable cross-browser Arabic transcription,
-    // or Web Speech API when MediaRecorder isn't available
-    if (navigator.mediaDevices && typeof MediaRecorder !== 'undefined') {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const recorder = new MediaRecorder(stream);
-        audioChunksRef.current = [];
-        recorder.ondataavailable = (ev) => {
-          if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
-        };
-        recorder.onstop = async () => {
-          stream.getTracks().forEach((t) => t.stop());
-          const blob = new Blob(audioChunksRef.current, {
-            type: recorder.mimeType || 'audio/webm',
-          });
-          if (blob.size < 200) return;
-          setTranscribing(true);
-          try {
-            const base64Audio = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => {
-                const str = String(reader.result || '');
-                const i = str.indexOf(',');
-                resolve(i >= 0 ? str.slice(i + 1) : str);
-              };
-              reader.onerror = () => reject(new Error('فشل قراءة الصوت'));
-              reader.readAsDataURL(blob);
-            });
-            const { text } = await transcribeAudio({
-              base64Audio,
-              mimeType: blob.type || 'audio/webm',
-            });
-            if (text.trim()) {
-              await handleSendMessage(text.trim(), 'chat', 'voice');
-            } else {
-              setErrorMsg('لم أتمكن من سماع كلام واضح، حاول التحدث مرة أخرى.');
-            }
-          } catch (err) {
-            setErrorMsg(
-              err instanceof Error ? err.message : 'تعذر تحويل الصوت إلى نص.'
-            );
-          } finally {
-            setTranscribing(false);
-          }
-        };
-        mediaRecorderRef.current = recorder;
-        recorder.start();
-        setIsRecording(true);
-        return;
-      } catch {
-        // Fall through to Web Speech API
-      }
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      setPlayingMsgId(null);
     }
 
     const win = window as unknown as {
@@ -285,39 +251,77 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
     const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!SpeechRec) {
       setErrorMsg(
-        'الميكروفون غير متاح في هذا المتصفح. يرجى السماح بالوصول للميكروفون أو استخدام وضع الكتابة.'
+        'التعرف على الصوت غير مدعوم في هذا المتصفح. استخدم متصفح Chrome أو وضع الكتابة.'
       );
       return;
     }
 
-    const rec = new SpeechRec();
-    rec.lang = 'ar-SA';
-    rec.interimResults = false;
-    rec.maxAlternatives = 1;
-    rec.onresult = (event) => {
-      const spoken = event.results?.[0]?.[0]?.transcript || '';
-      if (spoken.trim()) {
-        handleSendMessage(spoken.trim(), 'chat', 'voice');
-      }
-    };
-    rec.onerror = () => {
+    try {
+      const rec = new SpeechRec();
+      rec.lang = 'ar-SA';
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+
+      setVoiceTranscript('');
+
+      rec.onresult = (event) => {
+        let combined = '';
+        for (let i = 0; i < event.results.length; i++) {
+          const chunk = event.results[i]?.[0]?.transcript || '';
+          if (chunk.trim()) {
+            combined += (combined ? ' ' : '') + chunk.trim();
+          }
+        }
+        setVoiceTranscript(combined);
+      };
+
+      rec.onerror = (ev) => {
+        setIsRecording(false);
+        recognitionRef.current = null;
+        if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
+          setErrorMsg('يرجى السماح بالوصول للميكروفون من إعدادات المتصفح.');
+        } else if (ev?.error === 'no-speech') {
+          setErrorMsg('لم يتم التقاط صوت واضح، اضغط وتحدث مرة أخرى.');
+        } else if (ev?.error && ev.error !== 'aborted') {
+          setErrorMsg('تعذر التقاط الصوت. تأكد من تفعيل إذن الميكروفون.');
+        }
+      };
+
+      rec.onend = () => {
+        setIsRecording(false);
+        recognitionRef.current = null;
+      };
+
+      recognitionRef.current = rec;
+      rec.start();
+      setIsRecording(true);
+    } catch {
       setIsRecording(false);
-      setErrorMsg('تعذر التقاط الصوت. تأكد من تفعيل إذن الميكروفون.');
-    };
-    rec.onend = () => setIsRecording(false);
-    recognitionRef.current = rec;
-    rec.start();
-    setIsRecording(true);
+      recognitionRef.current = null;
+      setErrorMsg('تعذر تشغيل الميكروفون. تأكد من السماح بالوصول للميكروفون.');
+    }
   };
 
   const stopVoiceCapture = () => {
     setIsRecording(false);
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      mediaRecorderRef.current.stop();
-    }
     if (recognitionRef.current) {
-      recognitionRef.current.stop();
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // Ignore stop errors
+      }
     }
+  };
+
+  const handleSendVoiceTranscript = async () => {
+    const clean = voiceTranscript.trim();
+    if (!clean || sending) return;
+    if (isRecording) {
+      stopVoiceCapture();
+    }
+    setVoiceTranscript('');
+    await handleSendMessage(clean, 'chat', 'voice');
   };
 
   const handleOpenFlashcards = async () => {
@@ -543,10 +547,49 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
             </button>
           </form>
         ) : (
-          <div className="flex flex-col items-center justify-center py-3 gap-3">
+          <div className="flex flex-col items-center justify-center py-3 gap-3.5">
+            {(isRecording || voiceTranscript.trim()) && (
+              <div className="w-full rounded-2xl bg-slate-50 border border-[#7C3AED]/30 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-[#7C3AED]">
+                    {isRecording
+                      ? 'جاري الاستماع... نص ما تقوله:'
+                      : 'نص ما قلته (راجعه قبل الإرسال):'}
+                  </span>
+                  {!isRecording && voiceTranscript.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setVoiceTranscript('')}
+                      className="text-xs font-bold text-[#0F1B4C]/60 hover:text-red-600 cursor-pointer"
+                    >
+                      مسح
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  rows={2}
+                  value={voiceTranscript}
+                  onChange={(e) => setVoiceTranscript(e.target.value)}
+                  placeholder="تحدث بالعربية وسيظهر كلامك هنا..."
+                  className="w-full p-2.5 rounded-xl bg-white border border-slate-200 text-[#0F1B4C] text-base leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#7C3AED] resize-none"
+                />
+                {!isRecording && voiceTranscript.trim() && (
+                  <button
+                    type="button"
+                    disabled={sending}
+                    onClick={handleSendVoiceTranscript}
+                    className="w-full min-h-[48px] px-5 rounded-xl rafiqi-btn-primary font-extrabold text-base flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Send className="w-5 h-5" />
+                    <span>إرسال السؤال لرفيقي</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             <button
               type="button"
-              disabled={sending || transcribing}
+              disabled={sending}
               onClick={isRecording ? stopVoiceCapture : startVoiceCapture}
               className={`w-full sm:w-auto min-w-[240px] min-h-[64px] px-8 rounded-2xl font-extrabold text-lg flex items-center justify-center gap-3 shadow-md transition-transform active:scale-95 cursor-pointer ${
                 isRecording
@@ -554,20 +597,19 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
                   : 'bg-[#7C3AED] hover:bg-[#6D28D9] text-white'
               }`}
             >
-              {transcribing ? (
-                <>
-                  <Loader2 className="w-6 h-6 animate-spin" />
-                  <span>جاري فهم صوتك...</span>
-                </>
-              ) : isRecording ? (
+              {isRecording ? (
                 <>
                   <Square className="w-6 h-6" />
-                  <span>اضغط للإيقاف والإرسال</span>
+                  <span>اضغط لإيقاف التسجيل</span>
                 </>
               ) : (
                 <>
                   <Mic className="w-6 h-6 text-[#FFC107]" />
-                  <span>اضغط وتحدث سؤالك الآن</span>
+                  <span>
+                    {voiceTranscript.trim()
+                      ? 'تسجيل صوت جديد'
+                      : 'اضغط وتحدث سؤالك الآن'}
+                  </span>
                 </>
               )}
             </button>

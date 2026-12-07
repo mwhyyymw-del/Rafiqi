@@ -5,12 +5,184 @@
   },
   "owner": null,
   "deputies": [],
-  "students": [],
+  "students": [
+    {
+      "id": "13a7c505-4c77-4077-82a5-a0bb6c607381",
+      "username": "student_1796613325860",
+      "email": "student1796613325860@gmail.com",
+      "age": 18,
+      "passwordHash": "d0b9708448f6f46fe467d4d079dbe9ae:9b23fd7617b661e182cf9b64078ef98761795b29f18420fe4de9c3a52afe7c05ca9012c093417037c70feaeac51d252a3417af697b2a5b5695fe2b727aba6931",
+      "status": "trial",
+      "planName": "تجربة مجانية (7 أيام)",
+      "expiresAt": "2026-12-14T03:15:25.947Z",
+      "createdAt": "2026-12-07T03:15:25.947Z"
+    },
+    {
+      "id": "c95c3160-aec4-4aea-82b8-abc79ecf208b",
+      "username": "r_1796613243946",
+      "email": "r1796613243946@gmail.com",
+      "age": 17,
+      "passwordHash": "b4b9916251b453bdaeb227de82456be0:a417776db2b5d3860d0d87f81c8c23665c05cf5d7b3e0da747d8d91006c3946fcec1ad67e62b95de38e0373746428aaca9fbd00dd24177e6c2c88a0e2e76eb33",
+      "status": "trial",
+      "planName": "تجربة مجانية (7 أيام)",
+      "expiresAt": "2026-12-14T03:14:04.083Z",
+      "createdAt": "2026-12-07T03:14:04.083Z"
+    },
+    {
+      "id": "5127417b-9f19-4b66-bbfe-5d8d31d02757",
+      "username": "d_1796613200363",
+      "email": "d1796613200363@gmail.com",
+      "age": 17,
+      "passwordHash": "d81aaeaada4c825edcdf85defce55f63:b7b4e8f8ab036dd106ab1425748fd539bd66a3f43e1c77028da0a8676cc3e5caa2e9d215d1f7028c40948ca63b6b13bc697d2dfd093cd4cae9b0a69b027b54e5",
+      "status": "trial",
+      "planName": "تجربة مجانية (7 أيام)",
+      "expiresAt": "2026-12-14T03:13:20.516Z",
+      "createdAt": "2026-12-07T03:13:20.516Z"
+    },
+    {
+      "id": "88cb233e-5b07-49e1-839b-762a00dcc08b",
+      "username": "stu_1796613170730",
+      "email": "stu1796613170730@gmail.com",
+      "age": 17,
+      "passwordHash": "9d2950d320b9aea4788e097a88220fe2:54c7f180bcd9f0043c8a27650a7c959fa661c65e53764ce77c9706a6228cdf17979484ce83d6b87675ec3f1d77785ec6cbba48b9217b206c57cb82e385a82a9b",
+      "status": "trial",
+      "planName": "تجربة مجانية (7 أيام)",
+      "expiresAt": "2026-12-14T03:12:50.807Z",
+      "createdAt": "2026-12-07T03:12:50.807Z"
+    },
+    {
+      "id": "a56e5b39-892a-4393-a575-ab90f325e8f4",
+      "username": "p_1796612946626",
+      "email": "p1796612946626@gmail.com",
+      "age": 18,
+      "passwordHash": "00fb5ad5d849e8e6c3cb92902946863e:98fd582f08526feb44f582ed2599ae8bf1e9499c74e38b775d5fb9486153890310e0022c4dd3eb61f61c0c795526d78d1c6e26c29561f2ab67f301dc127cfead",
+      "status": "trial",
+      "planName": "تجربة مجانية (7 أيام)",
+      "expiresAt": "2026-12-14T03:09:06.774Z",
+      "createdAt": "2026-12-07T03:09:06.774Z"
+    },
+    {
+      "id": "de772407-e079-4409-9c80-3e40da814173",
+      "username": "test_1796612702355",
+      "email": "test1796612702355@gmail.com",
+      "age": 18,
+      "passwordHash": "b45eff13543d68364ea1112eae015308:ce127c561ecc5f945a46045e4324de64fdf35c85ad322a5b9417f1a03257f0bca0137ded104ca4c6175ed5fe28c4b6b178afc1e2d13332790718383543344892",
+      "status": "trial",
+      "planName": "تجربة مجانية (7 أيام)",
+      "expiresAt": "2026-12-14T03:05:02.540Z",
+      "createdAt": "2026-12-07T03:05:02.540Z"
+    }
+  ],
   "subscriptionRequests": [],
   "notifications": [],
-  "studentProfiles": {},
-  "studentBots": {},
-  "studentLessons": [],
+  "studentProfiles": {
+    "de772407-e079-4409-9c80-3e40da814173": {
+      "id": "de772407-e079-4409-9c80-3e40da814173",
+      "userId": "de772407-e079-4409-9c80-3e40da814173",
+      "fullName": "test_1796612702355",
+      "username": "test_1796612702355",
+      "age": 18,
+      "email": "test1796612702355@gmail.com",
+      "avatarUrl": "/src/assets/images/student_avatar_default_1796600283256.jpg"
+    },
+    "a56e5b39-892a-4393-a575-ab90f325e8f4": {
+      "id": "a56e5b39-892a-4393-a575-ab90f325e8f4",
+      "userId": "a56e5b39-892a-4393-a575-ab90f325e8f4",
+      "fullName": "p_1796612946626",
+      "username": "p_1796612946626",
+      "age": 18,
+      "email": "p1796612946626@gmail.com",
+      "avatarUrl": "/src/assets/images/student_avatar_default_1796600283256.jpg"
+    },
+    "88cb233e-5b07-49e1-839b-762a00dcc08b": {
+      "id": "88cb233e-5b07-49e1-839b-762a00dcc08b",
+      "userId": "88cb233e-5b07-49e1-839b-762a00dcc08b",
+      "fullName": "stu_1796613170730",
+      "username": "stu_1796613170730",
+      "age": 17,
+      "email": "stu1796613170730@gmail.com",
+      "avatarUrl": "/src/assets/images/student_avatar_default_1796600283256.jpg"
+    },
+    "5127417b-9f19-4b66-bbfe-5d8d31d02757": {
+      "id": "5127417b-9f19-4b66-bbfe-5d8d31d02757",
+      "userId": "5127417b-9f19-4b66-bbfe-5d8d31d02757",
+      "fullName": "d_1796613200363",
+      "username": "d_1796613200363",
+      "age": 17,
+      "email": "d1796613200363@gmail.com",
+      "avatarUrl": "/src/assets/images/student_avatar_default_1796600283256.jpg"
+    },
+    "c95c3160-aec4-4aea-82b8-abc79ecf208b": {
+      "id": "c95c3160-aec4-4aea-82b8-abc79ecf208b",
+      "userId": "c95c3160-aec4-4aea-82b8-abc79ecf208b",
+      "fullName": "r_1796613243946",
+      "username": "r_1796613243946",
+      "age": 17,
+      "email": "r1796613243946@gmail.com",
+      "avatarUrl": "/src/assets/images/student_avatar_default_1796600283256.jpg"
+    },
+    "13a7c505-4c77-4077-82a5-a0bb6c607381": {
+      "id": "13a7c505-4c77-4077-82a5-a0bb6c607381",
+      "userId": "13a7c505-4c77-4077-82a5-a0bb6c607381",
+      "fullName": "student_1796613325860",
+      "username": "student_1796613325860",
+      "age": 18,
+      "email": "student1796613325860@gmail.com",
+      "avatarUrl": "/src/assets/images/student_avatar_default_1796600283256.jpg"
+    }
+  },
+  "studentBots": {
+    "de772407-e079-4409-9c80-3e40da814173": {
+      "id": "bot-de772407-e079-4409-9c80-3e40da814173",
+      "userId": "de772407-e079-4409-9c80-3e40da814173",
+      "botName": "رفيقي الشخصي",
+      "greeting": "أهلاً test_1796612702355! أنا رفيقي الخاص بك، أساعدك في فهم دروسك وملفاتك فقط."
+    },
+    "a56e5b39-892a-4393-a575-ab90f325e8f4": {
+      "id": "bot-a56e5b39-892a-4393-a575-ab90f325e8f4",
+      "userId": "a56e5b39-892a-4393-a575-ab90f325e8f4",
+      "botName": "رفيقي الشخصي",
+      "greeting": "أهلاً p_1796612946626! أنا رفيقي الخاص بك، أساعدك في فهم دروسك وملفاتك فقط."
+    },
+    "88cb233e-5b07-49e1-839b-762a00dcc08b": {
+      "id": "9e00679c-92ca-4ba1-98b0-4a0cfd552c10",
+      "userId": "88cb233e-5b07-49e1-839b-762a00dcc08b",
+      "botName": "رفيقي الشخصي",
+      "greeting": "أهلاً stu_1796613170730! أنا رفيقي الخاص بك، أساعدك في فهم دروسك وملفاتك فقط."
+    },
+    "5127417b-9f19-4b66-bbfe-5d8d31d02757": {
+      "id": "d50924ed-a86f-4e17-a0d7-1740d8eb11af",
+      "userId": "5127417b-9f19-4b66-bbfe-5d8d31d02757",
+      "botName": "رفيقي الشخصي",
+      "greeting": "أهلاً d_1796613200363! أنا رفيقي الخاص بك، أساعدك في فهم دروسك وملفاتك فقط."
+    },
+    "c95c3160-aec4-4aea-82b8-abc79ecf208b": {
+      "id": "8f398f83-5de5-4897-9707-07b03054604b",
+      "userId": "c95c3160-aec4-4aea-82b8-abc79ecf208b",
+      "botName": "رفيقي الشخصي",
+      "greeting": "أهلاً r_1796613243946! أنا رفيقي الخاص بك، أساعدك في فهم دروسك وملفاتك فقط."
+    },
+    "13a7c505-4c77-4077-82a5-a0bb6c607381": {
+      "id": "14780615-03ca-434a-a133-f729e6c44e6b",
+      "userId": "13a7c505-4c77-4077-82a5-a0bb6c607381",
+      "botName": "رفيقي الشخصي",
+      "greeting": "أهلاً student_1796613325860! أنا رفيقي الخاص بك، أساعدك في فهم دروسك وملفاتك فقط."
+    }
+  },
+  "studentLessons": [
+    {
+      "id": "866c1ca0-c4d2-4762-afcc-94134294f134",
+      "userId": "13a7c505-4c77-4077-82a5-a0bb6c607381",
+      "title": "درس",
+      "videoUrl": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "platform": "يوتيوب",
+      "author": "",
+      "summary": "ملخص",
+      "content": "محتوى",
+      "publishedAt": "2026-12-07T03:15:38.971Z",
+      "createdAt": "2026-12-07T03:15:38.971Z"
+    }
+  ],
   "studentFiles": [],
   "studentChats": [],
   "studentQuizzes": [],
