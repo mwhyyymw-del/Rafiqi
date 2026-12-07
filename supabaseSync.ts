@@ -456,18 +456,29 @@ export async function hydrateStoreFromSupabase(
 export async function syncSiteSettings(days: number): Promise<void> {
   const client = getSupabaseAdmin();
   if (!client) return;
+  const now = new Date().toISOString();
+  const { data } = await client.from('site_settings').select('id').limit(1);
+  if (data && data.length > 0 && data[0]?.id !== undefined) {
+    await adaptiveUpsert(client, 'site_settings', {
+      id: data[0].id,
+      free_trial_days: days,
+      updated_at: now,
+    });
+    return;
+  }
   await adaptiveUpsert(client, 'site_settings', {
-    id: 1,
     free_trial_days: days,
-    updated_at: new Date().toISOString(),
+    updated_at: now,
   });
 }
 
 export async function syncOwner(owner: OwnerRecord): Promise<void> {
   const client = getSupabaseAdmin();
   if (!client) return;
+  const { data } = await client.from('owners').select('id').limit(1);
+  const existingId = data?.[0]?.id;
   await adaptiveUpsert(client, 'owners', {
-    id: 'primary-owner',
+    id: existingId ?? '00000000-0000-4000-8000-000000000001',
     username: owner.username,
     password_hash: owner.passwordHash,
     created_at: owner.createdAt,

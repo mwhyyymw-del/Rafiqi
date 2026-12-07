@@ -19,6 +19,58 @@ interface UploadFileModalProps {
   onFileSaved: (file: StudentFile, createdLesson?: Lesson) => void;
 }
 
+const MAX_NON_IMAGE_BYTES = 3 * 1024 * 1024; // Keeps base64 JSON safely under Vercel 4.5MB limit
+const MAX_RAW_IMAGE_BYTES = 15 * 1024 * 1024;
+
+function compressImageToDataUrl(
+  file: File,
+  maxDimension: number,
+  quality: number
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxDimension || height > maxDimension) {
+          if (width >= height) {
+            height = Math.round((height * maxDimension) / width);
+            width = maxDimension;
+          } else {
+            width = Math.round((width * maxDimension) / height);
+            height = maxDimension;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('تعذر معالجة الصورة على هذا المتصفح.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = () => reject(new Error('تعذر قراءة الصورة المختارة.'));
+      img.src = String(reader.result || '');
+    };
+    reader.onerror = () => reject(new Error('تعذر فتح ملف الصورة.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function isPlainTextFile(file: File): boolean {
+  const lowerName = file.name.toLowerCase();
+  return (
+    file.type.startsWith('text/') ||
+    lowerName.endsWith('.txt') ||
+    lowerName.endsWith('.md') ||
+    lowerName.endsWith('.csv')
+  );
+}
+
 export const UploadFileModal: React.FC<UploadFileModalProps> = ({
   userId,
   lessons,
@@ -27,25 +79,47 @@ export const UploadFileModal: React.FC<UploadFileModalProps> = ({
 }) => {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string>('');
+  const [compressedImageDataUrl, setCompressedImageDataUrl] =
+    useState<string>('');
   const [linkedLessonId, setLinkedLessonId] = useState<string>('new');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const handleFilePick = (file: File | undefined) => {
+  const handleFilePick = async (file: File | undefined) => {
     if (!file) return;
     setErrorMsg('');
-    if (file.size > 10 * 1024 * 1024) {
-      setErrorMsg('حجم الملف كبير جداً. الحد الأقصى المسموح هو 10 ميجابايت.');
+
+    const isImg = file.type.startsWith('image/');
+    if (isImg && file.size > MAX_RAW_IMAGE_BYTES) {
+      setErrorMsg('حجم الصورة كبير جداً. الحد الأقصى 15 ميجابايت.');
       return;
     }
+    if (!isImg && file.size > MAX_NON_IMAGE_BYTES) {
+      setErrorMsg(
+        'حجم الملف يتجاوز الحد المسموح للرفع السريع (3 ميجابايت لملفات PDF والنصوص). يرجى ضغط الملف أو اختيار جزء منه.'
+      );
+      return;
+    }
+
     setSelectedFile(file);
-    if (file.type.startsWith('image/')) {
-      const reader = new FileReader();
-      reader.onload = () => setPreviewUrl(String(reader.result || ''));
-      reader.readAsDataURL(file);
+    if (isImg) {
+      try {
+        const analysisUrl = await compressImageToDataUrl(file, 1600, 0.82);
+        const thumbUrl = await compressImageToDataUrl(file, 480, 0.72);
+        setCompressedImageDataUrl(analysisUrl);
+        setPreviewUrl(thumbUrl);
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'تعذر تجهيز الصورة للرفع.'
+        );
+        setSelectedFile(null);
+        setPreviewUrl('');
+        setCompressedImageDataUrl('');
+      }
     } else {
       setPreviewUrl('');
+      setCompressedImageDataUrl('');
     }
   };
 
@@ -71,16 +145,34 @@ export const UploadFileModal: React.FC<UploadFileModalProps> = ({
     setLoading(true);
     setErrorMsg('');
     try {
-      const base64Data = await readAsBase64(selectedFile);
       const linkedLesson =
         linkedLessonId !== 'new'
           ? lessons.find((l) => l.id === linkedLessonId)
           : undefined;
 
+      let base64Data: string | undefined;
+      let textContent: string | undefined;
+      let uploadMime = selectedFile.type || 'application/octet-stream';
+
+      if (selectedFile.type.startsWith('image/') && compressedImageDataUrl) {
+        const commaIdx = compressedImageDataUrl.indexOf(',');
+        base64Data =
+          commaIdx >= 0
+            ? compressedImageDataUrl.slice(commaIdx + 1)
+            : compressedImageDataUrl;
+        uploadMime = 'image/jpeg';
+      } else if (isPlainTextFile(selectedFile)) {
+        textContent = await selectedFile.text();
+        uploadMime = selectedFile.type || 'text/plain';
+      } else {
+        base64Data = await readAsBase64(selectedFile);
+      }
+
       const analyzed = await analyzeUploadedFile({
         fileName: selectedFile.name,
-        mimeType: selectedFile.type || 'application/octet-stream',
+        mimeType: uploadMime,
         base64Data,
+        textContent,
         lessonTitle: linkedLesson?.title,
       });
 
@@ -103,7 +195,7 @@ export const UploadFileModal: React.FC<UploadFileModalProps> = ({
       const savedFile = await saveStudentFile(userId, {
         lessonId: targetLessonId,
         fileName: selectedFile.name,
-        fileType: selectedFile.type || 'document',
+        fileType: uploadMime,
         summary: analyzed.summary,
         extractedText: analyzed.extractedText,
         previewDataUrl: previewUrl || undefined,
@@ -168,7 +260,9 @@ export const UploadFileModal: React.FC<UploadFileModalProps> = ({
             ref={inputRef}
             type="file"
             accept="image/*,.pdf,.txt,.md,.csv"
-            onChange={(e) => handleFilePick(e.target.files?.[0])}
+            onChange={(e) => {
+              void handleFilePick(e.target.files?.[0]);
+            }}
             className="hidden"
           />
 
@@ -199,7 +293,7 @@ export const UploadFileModal: React.FC<UploadFileModalProps> = ({
                   اضغط لاختيار صورة أو ملف PDF أو نص
                 </span>
                 <span className="text-sm text-[#0F1B4C]/65">
-                  صورة سبورة، ورقة عمل، كتاب، أو ملخص (حتى 10 ميجابايت)
+                  صورة سبورة، ورقة عمل، كتاب، أو ملخص (يتم ضغط الصور تلقائياً)
                 </span>
               </>
             )}

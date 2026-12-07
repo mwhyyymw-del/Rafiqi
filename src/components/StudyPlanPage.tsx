@@ -67,12 +67,18 @@ export const StudyPlanPage: React.FC<StudyPlanPageProps> = ({
     onPlansChanged(
       plans.map((p) => (p.id === latestPlan.id ? updatedPlan : p))
     );
-    await updateStudyPlanDays(
-      userId,
-      latestPlan.id,
-      latestPlan.summaryNote,
-      updatedDays
-    );
+    try {
+      await updateStudyPlanDays(
+        userId,
+        latestPlan.id,
+        latestPlan.summaryNote,
+        updatedDays
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'تعذر تحديث حالة اليوم.'
+      );
+    }
   };
 
   const olderLessons = lessons.slice(2);

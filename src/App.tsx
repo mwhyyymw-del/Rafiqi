@@ -117,11 +117,11 @@ export default function App() {
           setSelectedLessonId(boot.lessons[0].id);
         }
       } catch (err) {
-        setSuspendedError(
-          err instanceof Error
-            ? err.message
-            : 'تعذر تحميل بيانات الطالب.'
-        );
+        const msg =
+          err instanceof Error ? err.message : 'تعذر تحميل بيانات الطالب.';
+        if (msg.includes('إيقاف')) {
+          setSuspendedError(msg);
+        }
       } finally {
         setLoadingUserData(false);
       }

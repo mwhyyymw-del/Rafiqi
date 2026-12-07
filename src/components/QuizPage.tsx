@@ -86,6 +86,7 @@ export const QuizPage: React.FC<QuizPageProps> = ({
     }, 0);
 
     setSaving(true);
+    setErrorMsg('');
     try {
       const record = await saveQuizResult(userId, {
         lessonId: activeLesson?.id || null,
@@ -95,6 +96,10 @@ export const QuizPage: React.FC<QuizPageProps> = ({
         questions,
       });
       onQuizSaved(record);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'تعذر حفظ نتيجة الاختبار.'
+      );
     } finally {
       setSaving(false);
     }

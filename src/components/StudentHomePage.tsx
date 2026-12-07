@@ -11,6 +11,7 @@ import {
   FileText,
   ArrowLeft,
   Bell,
+  AlertCircle,
 } from 'lucide-react';
 import type {
   Lesson,
@@ -48,16 +49,22 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
   const [editingName, setEditingName] = useState(false);
   const [nameInput, setNameInput] = useState(profile.fullName);
   const [savingProfile, setSavingProfile] = useState(false);
+  const [profileError, setProfileError] = useState('');
   const avatarInputRef = useRef<HTMLInputElement>(null);
 
   const handleSaveName = async () => {
     const trimmed = nameInput.trim();
     if (!trimmed) return;
     setSavingProfile(true);
+    setProfileError('');
     try {
       await updateStudentProfile(profile.userId, { fullName: trimmed });
       onProfileUpdated({ ...profile, fullName: trimmed });
       setEditingName(false);
+    } catch (err) {
+      setProfileError(
+        err instanceof Error ? err.message : 'تعذر حفظ الاسم، حاول مرة أخرى.'
+      );
     } finally {
       setSavingProfile(false);
     }
@@ -65,23 +72,32 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
 
   const handleAvatarChange = (file: File | undefined) => {
     if (!file || !file.type.startsWith('image/')) return;
+    setProfileError('');
     const reader = new FileReader();
-    reader.onload = async () => {
+    reader.onload = () => {
       const img = new Image();
       img.onload = async () => {
-        const canvas = document.createElement('canvas');
-        const size = 240;
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        const minDim = Math.min(img.width, img.height);
-        const sx = (img.width - minDim) / 2;
-        const sy = (img.height - minDim) / 2;
-        ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, size, size);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
-        await updateStudentProfile(profile.userId, { avatarUrl: dataUrl });
-        onProfileUpdated({ ...profile, avatarUrl: dataUrl });
+        try {
+          const canvas = document.createElement('canvas');
+          const size = 240;
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return;
+          const minDim = Math.min(img.width, img.height);
+          const sx = (img.width - minDim) / 2;
+          const sy = (img.height - minDim) / 2;
+          ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, size, size);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+          await updateStudentProfile(profile.userId, { avatarUrl: dataUrl });
+          onProfileUpdated({ ...profile, avatarUrl: dataUrl });
+        } catch (err) {
+          setProfileError(
+            err instanceof Error
+              ? err.message
+              : 'تعذر تحديث الصورة الشخصية، حاول مرة أخرى.'
+          );
+        }
       };
       img.src = String(reader.result || '');
     };
@@ -90,6 +106,12 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
 
   return (
     <div className="space-y-6 pb-24 md:pb-10">
+      {profileError && (
+        <section className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-sm font-bold flex items-center gap-2.5">
+          <AlertCircle className="w-5 h-5 shrink-0 text-red-600" />
+          <span>{profileError}</span>
+        </section>
+      )}
       {notifications.length > 0 && (
         <section className="rafiqi-card p-4 sm:p-5 bg-[#FFC107] text-[#0F1B4C] flex items-start gap-3">
           <Bell className="w-6 h-6 shrink-0 mt-0.5" />

@@ -133,10 +133,22 @@ async function requireAuth(
     // 1. Verify server-signed Student Bearer token
     const studentToken = verifyStudentToken(token);
     if (studentToken) {
-      const matched = store.students.find((s) => s.id === studentToken.studentId);
+      let matched = store.students.find((s) => s.id === studentToken.studentId);
       if (!matched) {
-        res.status(401).json({ error: 'حساب الطالب غير موجود.' });
-        return;
+        // Hydrate verified student session on cold serverless lambda when cloud DB is disabled
+        matched = {
+          id: studentToken.studentId,
+          username: studentToken.username,
+          email: studentToken.email,
+          age: 18,
+          status: 'trial',
+          planName: `تجربة مجانية (${store.siteSettings.freeTrialDays} أيام)`,
+          expiresAt: addDaysIso(store.siteSettings.freeTrialDays),
+          createdAt: new Date().toISOString(),
+        };
+        store.students.unshift(matched);
+        ensureProfileAndBotInStore(store, matched);
+        saveStore(store);
       }
       if (matched.status === 'suspended') {
         res.status(403).json({
@@ -1660,6 +1672,31 @@ export function createExpressApiApp(): Express {
           }
         }
 
+        if (!process.env.GEMINI_API_KEY) {
+          const finalTitle =
+            detectedTitle || `درس من ${platform}`;
+          const fallbackSummary = notes?.trim()
+            ? notes.trim().slice(0, 320)
+            : `درس مضاف من منصة ${platform}${author ? ` (${author})` : ''}.`;
+          const combinedContent = [
+            `عنوان الدرس: ${finalTitle}`,
+            author ? `المقدم / القناة: ${author}` : '',
+            notes?.trim() ? `ملاحظات الطالب:\n${notes.trim()}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n\n');
+
+          res.json({
+            title: finalTitle,
+            platform,
+            author,
+            publishedAt,
+            summary: fallbackSummary,
+            content: combinedContent,
+          });
+          return;
+        }
+
         const prompt = `أنت مساعد دراسي ذكي باللغة العربية اسمك "رفيقي".
 قام الطالب بإضافة درس جديد من منصة "${platform}":
 - الرابط: ${parsed.toString()}
@@ -1745,6 +1782,28 @@ export function createExpressApiApp(): Express {
         const safeMime = (mimeType || 'application/octet-stream').toLowerCase();
         const isMultimodal =
           safeMime.startsWith('image/') || safeMime === 'application/pdf';
+
+        if (!process.env.GEMINI_API_KEY) {
+          if (!isMultimodal) {
+            const plainText = (
+              textContent ||
+              (base64Data
+                ? Buffer.from(base64Data, 'base64').toString('utf8')
+                : '')
+            ).trim();
+            res.json({
+              suggestedTitle: fileName,
+              summary: plainText.slice(0, 280) || `ملف نصي: ${fileName}`,
+              extractedText: plainText.slice(0, 30000),
+            });
+            return;
+          }
+          res.status(503).json({
+            error:
+              'يلزم إضافة مفتاح الذكاء الاصطناعي (GEMINI_API_KEY) في إعدادات Vercel لقراءة الصور وملفات PDF تلقائياً.',
+          });
+          return;
+        }
 
         const instructionText = `أنت "رفيقي"، مساعد دراسي ذكي للطالب.
 قام الطالب برفع ملف بعنوان "${fileName}"${lessonTitle ? ` مرتبط بالدرس "${lessonTitle}"` : ''}.
@@ -1900,6 +1959,14 @@ ${filesContext ? `--- الملفات والصور المرفوعة من الطا
           return;
         }
 
+        if (!process.env.GEMINI_API_KEY) {
+          res.status(503).json({
+            error:
+              'مفتاح الذكاء الاصطناعي (GEMINI_API_KEY) غير مضبوط في إعدادات Vercel حالياً.',
+          });
+          return;
+        }
+
         const conversationText = (history || [])
           .slice(-8)
           .map(
@@ -1955,6 +2022,14 @@ ${filesContext ? `--- الملفات والصور المرفوعة من الطا
           res
             .status(400)
             .json({ error: 'يرجى اختيار درس لإنشاء الاختبار منه.' });
+          return;
+        }
+
+        if (!process.env.GEMINI_API_KEY) {
+          res.status(503).json({
+            error:
+              'مفتاح الذكاء الاصطناعي (GEMINI_API_KEY) غير مضبوط في إعدادات Vercel حالياً.',
+          });
           return;
         }
 
@@ -2056,6 +2131,14 @@ ${filesText}
           return;
         }
 
+        if (!process.env.GEMINI_API_KEY) {
+          res.status(503).json({
+            error:
+              'مفتاح الذكاء الاصطناعي (GEMINI_API_KEY) غير مضبوط في إعدادات Vercel حالياً.',
+          });
+          return;
+        }
+
         const filesText = (relatedFiles || [])
           .map((f) => `${f.fileName}: ${f.extractedText || f.summary || ''}`)
           .join('\n');
@@ -2136,6 +2219,14 @@ ${filesText}
           res.status(400).json({
             error:
               'أضف درساً واحداً على الأقل ليتمكن رفيقي من بناء خطة أسبوعية مخصصة لك.',
+          });
+          return;
+        }
+
+        if (!process.env.GEMINI_API_KEY) {
+          res.status(503).json({
+            error:
+              'مفتاح الذكاء الاصطناعي (GEMINI_API_KEY) غير مضبوط في إعدادات Vercel حالياً.',
           });
           return;
         }
@@ -2243,6 +2334,13 @@ ${quizList || 'لم يجرِ اختبارات بعد.'}
           res.status(400).json({ error: 'لم يتم استلام التسجيل الصوتي.' });
           return;
         }
+        if (!process.env.GEMINI_API_KEY) {
+          res.status(503).json({
+            error:
+              'مفتاح الذكاء الاصطناعي (GEMINI_API_KEY) غير مضبوط في إعدادات Vercel حالياً.',
+          });
+          return;
+        }
 
         const response = await ai.models.generateContent({
           model: 'gemini-3.5-transcribe',
@@ -2278,6 +2376,13 @@ ${quizList || 'لم يجرِ اختبارات بعد.'}
         const { text } = req.body as { text?: string };
         if (!text || !text.trim()) {
           res.status(400).json({ error: 'لا يوجد نص لتحويله لصوت.' });
+          return;
+        }
+        if (!process.env.GEMINI_API_KEY) {
+          res.status(503).json({
+            error:
+              'مفتاح الذكاء الاصطناعي (GEMINI_API_KEY) غير مضبوط في إعدادات Vercel حالياً.',
+          });
           return;
         }
 

@@ -285,14 +285,29 @@ function getSessionSecret(): string {
     return process.env.OWNER_SESSION_SECRET;
   }
   const serverEntropy =
-    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.GEMINI_API_KEY;
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.GEMINI_API_KEY ||
+    process.env.VERCEL_DEPLOYMENT_ID ||
+    process.env.VERCEL_GIT_COMMIT_SHA;
   if (serverEntropy) {
     return crypto
       .createHmac('sha256', 'rafiqi-serverless-session-key')
       .update(serverEntropy)
       .digest('hex');
   }
-  return crypto.randomBytes(32).toString('hex');
+  const secretFilePath = `${STORE_PATH}.secret`;
+  try {
+    ensureStoreDir();
+    if (fs.existsSync(secretFilePath)) {
+      const saved = fs.readFileSync(secretFilePath, 'utf8').trim();
+      if (saved.length >= 32) return saved;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(secretFilePath, generated, 'utf8');
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
 }
 
 const SESSION_SECRET = getSessionSecret();

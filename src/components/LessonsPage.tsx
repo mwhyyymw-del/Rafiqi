@@ -36,6 +36,7 @@ export const LessonsPage: React.FC<LessonsPageProps> = ({
   onOpenAddLesson,
 }) => {
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState('');
 
   const sortedLessons = [...lessons].sort(
     (a, b) =>
@@ -45,9 +46,14 @@ export const LessonsPage: React.FC<LessonsPageProps> = ({
 
   const handleDelete = async (lessonId: string) => {
     setDeletingId(lessonId);
+    setErrorMsg('');
     try {
       await deleteLesson(userId, lessonId);
       onLessonsChanged(lessons.filter((l) => l.id !== lessonId));
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'تعذر حذف الدرس، حاول مرة أخرى.'
+      );
     } finally {
       setDeletingId(null);
     }
@@ -73,6 +79,12 @@ export const LessonsPage: React.FC<LessonsPageProps> = ({
           <span>أضف درس جديد</span>
         </button>
       </section>
+
+      {errorMsg && (
+        <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-sm font-bold">
+          {errorMsg}
+        </div>
+      )}
 
       {sortedLessons.length === 0 ? (
         <section className="rafiqi-card p-10 text-center">
