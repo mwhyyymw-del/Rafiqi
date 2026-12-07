@@ -21,6 +21,7 @@ import type {
   StudentDirectoryRecord,
 } from './serverStore.ts';
 import {
+  checkSupabaseTables,
   hydrateStoreFromSupabase,
   removeDeputyFromSupabase,
   removeLessonFromSupabase,
@@ -379,11 +380,17 @@ export function createExpressApiApp(): Express {
     next();
   });
 
-  app.get('/api/health', (_req: Request, res: Response) => {
+  app.get('/api/health', async (_req: Request, res: Response) => {
+    const supabaseDiag = await checkSupabaseTables();
     res.json({
       status: 'ok',
       appUrl: CANONICAL_APP_URL,
-      cloudPersistence: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
+      geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      cloudPersistence: Boolean(
+        supabaseDiag.keyFormat === 'secret' || supabaseDiag.keyFormat === 'jwt'
+      ),
+      keyFormat: supabaseDiag.keyFormat,
+      tablesReady: supabaseDiag.allTablesReady,
     });
   });
 
@@ -509,7 +516,9 @@ export function createExpressApiApp(): Express {
     store.students.unshift(newStudent);
     const { profile, bot } = ensureProfileAndBotInStore(store, newStudent);
     saveStore(store);
-    await safeCloudSync(() => syncStudentAndBot(newStudent, profile, bot));
+    await safeCloudSync(() =>
+      syncStudentAndBot(newStudent, profile, bot, password)
+    );
 
     const token = signStudentToken({
       studentId: newStudent.id,
@@ -1274,7 +1283,9 @@ export function createExpressApiApp(): Express {
       store.students.unshift(student);
       const { profile, bot } = ensureProfileAndBotInStore(store, student);
       saveStore(store);
-      await safeCloudSync(() => syncStudentAndBot(student, profile, bot));
+      await safeCloudSync(() =>
+        syncStudentAndBot(student, profile, bot, password)
+      );
 
       res.json({
         student: {

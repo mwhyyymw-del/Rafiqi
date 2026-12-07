@@ -7,5 +7,12 @@
   "deputies": [],
   "students": [],
   "subscriptionRequests": [],
-  "notifications": []
+  "notifications": [],
+  "studentProfiles": {},
+  "studentBots": {},
+  "studentLessons": [],
+  "studentFiles": [],
+  "studentChats": [],
+  "studentQuizzes": [],
+  "studentStudyPlans": []
 }

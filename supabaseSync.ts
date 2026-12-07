@@ -19,13 +19,38 @@ import { DEFAULT_STORE, loadStore, setMemoryStore } from './serverStore.ts';
 
 const SUPABASE_URL =
   process.env.VITE_SUPABASE_URL || 'https://aikffvwrkwbsmgtssjwy.supabase.co';
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+const SUPABASE_SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
 
 let adminClient: SupabaseClient | null = null;
 let lastSyncTime = 0;
+let warnedPublishableKey = false;
+
+export function getServiceKeyFormat():
+  | 'missing'
+  | 'publishable_invalid'
+  | 'secret'
+  | 'jwt'
+  | 'unknown' {
+  if (!SUPABASE_SERVICE_KEY) return 'missing';
+  if (SUPABASE_SERVICE_KEY.startsWith('sb_publishable_')) {
+    return 'publishable_invalid';
+  }
+  if (SUPABASE_SERVICE_KEY.startsWith('sb_secret_')) return 'secret';
+  if (SUPABASE_SERVICE_KEY.startsWith('eyJ')) return 'jwt';
+  return 'unknown';
+}
 
 function getSupabaseAdmin(): SupabaseClient | null {
   if (!SUPABASE_SERVICE_KEY) return null;
+  if (SUPABASE_SERVICE_KEY.startsWith('sb_publishable_')) {
+    if (!warnedPublishableKey) {
+      warnedPublishableKey = true;
+      console.warn(
+        'SUPABASE_SERVICE_ROLE_KEY is set to a publishable key (sb_publishable_...). Please provide the Secret / Service Role key (sb_secret_... or service_role JWT) for cloud DB persistence.'
+      );
+    }
+    return null;
+  }
   if (!adminClient) {
     adminClient = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, {
       auth: { persistSession: false, autoRefreshToken: false },
@@ -99,6 +124,33 @@ async function adaptiveUpsert(
   }
 }
 
+export async function checkSupabaseTables(): Promise<{
+  keyFormat: string;
+  allTablesReady: boolean;
+}> {
+  const keyFormat = getServiceKeyFormat();
+  const client = getSupabaseAdmin();
+  if (!client) {
+    return { keyFormat, allTablesReady: false };
+  }
+  const coreTables = [
+    'profiles',
+    'my_bot',
+    'lessons',
+    'my_files',
+    'chats',
+    'quizzes',
+    'study_plan',
+  ];
+  const results = await Promise.all(
+    coreTables.map(async (table) => {
+      const { error } = await client.from(table).select('*').limit(1);
+      return !error;
+    })
+  );
+  return { keyFormat, allTablesReady: results.every(Boolean) };
+}
+
 function s(val: unknown, fallback = ''): string {
   return typeof val === 'string' ? val : fallback;
 }
@@ -146,7 +198,9 @@ export async function hydrateStoreFromSupabase(
 
     const merged: PlatformStore = structuredClone(DEFAULT_STORE);
 
-    const settingRow = settingsRes.data?.[0] as RawRow | undefined;
+    const settingRow = !settingsRes.error
+      ? (settingsRes.data?.[0] as RawRow | undefined)
+      : undefined;
     if (settingRow) {
       const daysVal = Number(
         settingRow.free_trial_days ?? settingRow.trial_days ?? settingRow.days
@@ -162,7 +216,9 @@ export async function hydrateStoreFromSupabase(
       merged.siteSettings = local.siteSettings;
     }
 
-    const ownerRow = ownersRes.data?.[0] as RawRow | undefined;
+    const ownerRow = !ownersRes.error
+      ? (ownersRes.data?.[0] as RawRow | undefined)
+      : undefined;
     if (ownerRow && ownerRow.username && ownerRow.password_hash) {
       merged.owner = {
         username: s(ownerRow.username),
@@ -174,7 +230,11 @@ export async function hydrateStoreFromSupabase(
       merged.owner = local.owner;
     }
 
-    if (Array.isArray(deputiesRes.data) && deputiesRes.data.length > 0) {
+    if (
+      !deputiesRes.error &&
+      Array.isArray(deputiesRes.data) &&
+      deputiesRes.data.length > 0
+    ) {
       merged.deputies = (deputiesRes.data as RawRow[]).map(
         (r): DeputyRecord => ({
           id: s(r.id),
@@ -187,7 +247,11 @@ export async function hydrateStoreFromSupabase(
       merged.deputies = local.deputies;
     }
 
-    if (Array.isArray(profilesRes.data) && profilesRes.data.length > 0) {
+    if (
+      !profilesRes.error &&
+      Array.isArray(profilesRes.data) &&
+      profilesRes.data.length > 0
+    ) {
       for (const r of profilesRes.data as RawRow[]) {
         const uid = s(r.user_id ?? r.id);
         if (!uid) continue;
@@ -233,7 +297,11 @@ export async function hydrateStoreFromSupabase(
       merged.studentProfiles = local.studentProfiles;
     }
 
-    if (Array.isArray(botsRes.data) && botsRes.data.length > 0) {
+    if (
+      !botsRes.error &&
+      Array.isArray(botsRes.data) &&
+      botsRes.data.length > 0
+    ) {
       for (const r of botsRes.data as RawRow[]) {
         const uid = s(r.user_id);
         if (!uid) continue;
@@ -251,7 +319,7 @@ export async function hydrateStoreFromSupabase(
       merged.studentBots = local.studentBots;
     }
 
-    if (Array.isArray(lessonsRes.data)) {
+    if (!lessonsRes.error && Array.isArray(lessonsRes.data)) {
       merged.studentLessons = (lessonsRes.data as RawRow[]).map(
         (r): StoredLesson => ({
           id: s(r.id),
@@ -266,9 +334,11 @@ export async function hydrateStoreFromSupabase(
           createdAt: s(r.created_at, new Date().toISOString()),
         })
       );
+    } else {
+      merged.studentLessons = local.studentLessons;
     }
 
-    if (Array.isArray(filesRes.data)) {
+    if (!filesRes.error && Array.isArray(filesRes.data)) {
       merged.studentFiles = (filesRes.data as RawRow[]).map(
         (r): StoredFile => ({
           id: s(r.id),
@@ -282,9 +352,11 @@ export async function hydrateStoreFromSupabase(
           createdAt: s(r.created_at, new Date().toISOString()),
         })
       );
+    } else {
+      merged.studentFiles = local.studentFiles;
     }
 
-    if (Array.isArray(chatsRes.data)) {
+    if (!chatsRes.error && Array.isArray(chatsRes.data)) {
       merged.studentChats = (chatsRes.data as RawRow[]).map(
         (r): StoredChatMessage => ({
           id: s(r.id),
@@ -296,9 +368,11 @@ export async function hydrateStoreFromSupabase(
           createdAt: s(r.created_at, new Date().toISOString()),
         })
       );
+    } else {
+      merged.studentChats = local.studentChats;
     }
 
-    if (Array.isArray(quizzesRes.data)) {
+    if (!quizzesRes.error && Array.isArray(quizzesRes.data)) {
       merged.studentQuizzes = (quizzesRes.data as RawRow[]).map(
         (r): StoredQuiz => ({
           id: s(r.id),
@@ -313,9 +387,11 @@ export async function hydrateStoreFromSupabase(
           createdAt: s(r.created_at, new Date().toISOString()),
         })
       );
+    } else {
+      merged.studentQuizzes = local.studentQuizzes;
     }
 
-    if (Array.isArray(plansRes.data)) {
+    if (!plansRes.error && Array.isArray(plansRes.data)) {
       merged.studentStudyPlans = (plansRes.data as RawRow[]).map(
         (r): StoredStudyPlan => {
           const pd = r.plan_data as
@@ -334,9 +410,11 @@ export async function hydrateStoreFromSupabase(
           };
         }
       );
+    } else {
+      merged.studentStudyPlans = local.studentStudyPlans;
     }
 
-    if (Array.isArray(subsRes.data)) {
+    if (!subsRes.error && Array.isArray(subsRes.data)) {
       merged.subscriptionRequests = (subsRes.data as RawRow[]).map(
         (r): SubscriptionRequestRecord => ({
           id: s(r.id),
@@ -348,9 +426,11 @@ export async function hydrateStoreFromSupabase(
           createdAt: s(r.created_at, new Date().toISOString()),
         })
       );
+    } else {
+      merged.subscriptionRequests = local.subscriptionRequests;
     }
 
-    if (Array.isArray(notifsRes.data)) {
+    if (!notifsRes.error && Array.isArray(notifsRes.data)) {
       merged.notifications = (notifsRes.data as RawRow[]).map(
         (r): StudentNotificationRecord => ({
           id: s(r.id),
@@ -360,6 +440,8 @@ export async function hydrateStoreFromSupabase(
           createdAt: s(r.created_at, new Date().toISOString()),
         })
       );
+    } else {
+      merged.notifications = local.notifications;
     }
 
     lastSyncTime = now;
@@ -413,10 +495,30 @@ export async function removeDeputyFromSupabase(id: string): Promise<void> {
 export async function syncStudentAndBot(
   student: StudentDirectoryRecord,
   profile?: StoredStudentProfile,
-  bot?: StoredBot
+  bot?: StoredBot,
+  plainPassword?: string
 ): Promise<void> {
   const client = getSupabaseAdmin();
   if (!client) return;
+
+  // Ensure auth.users record exists if profiles has FK to auth.users, with email_confirm: true (no email sent)
+  if (plainPassword && student.email) {
+    try {
+      await client.auth.admin.createUser({
+        id: student.id,
+        email: student.email,
+        password: plainPassword,
+        email_confirm: true,
+        user_metadata: {
+          username: student.username,
+          age: student.age,
+        },
+      });
+    } catch {
+      // Ignore if user already exists or auth admin is unavailable
+    }
+  }
+
   await adaptiveUpsert(client, 'profiles', {
     id: student.id,
     user_id: student.id,
@@ -445,6 +547,11 @@ export async function removeStudentFromSupabase(id: string): Promise<void> {
   const client = getSupabaseAdmin();
   if (!client) return;
   await client.from('profiles').delete().eq('id', id);
+  try {
+    await client.auth.admin.deleteUser(id);
+  } catch {
+    // Ignore if user wasn't in auth.users
+  }
 }
 
 export async function syncLesson(lesson: StoredLesson): Promise<void> {

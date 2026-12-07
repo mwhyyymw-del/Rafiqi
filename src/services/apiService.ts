@@ -45,6 +45,25 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
   };
 }
 
+async function parseApiJson<T>(res: Response, fallbackError: string): Promise<T> {
+  const text = await res.text();
+  let parsed: (T & { error?: string }) | null = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as T & { error?: string };
+    } catch {
+      parsed = null;
+    }
+  }
+  if (!res.ok) {
+    throw new Error(parsed?.error || fallbackError);
+  }
+  if (!parsed) {
+    throw new Error(fallbackError);
+  }
+  return parsed;
+}
+
 async function authRequest<T>(
   url: string,
   method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET',
@@ -56,11 +75,7 @@ async function authRequest<T>(
     headers,
     body: body ? JSON.stringify(body) : undefined,
   });
-  const data = (await res.json()) as T & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || 'حدث خطأ غير متوقع في الاتصال بالخادم.');
-  }
-  return data;
+  return parseApiJson<T>(res, 'حدث خطأ غير متوقع في الاتصال بالخادم.');
 }
 
 async function postJson<T>(url: string, body: unknown): Promise<T> {
@@ -77,11 +92,7 @@ async function publicRequest<T>(
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
-  const data = (await res.json()) as T & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || 'حدث خطأ في الاتصال بالخادم.');
-  }
-  return data;
+  return parseApiJson<T>(res, 'حدث خطأ في الاتصال بالخادم.');
 }
 
 async function adminRequest<T>(
@@ -98,11 +109,7 @@ async function adminRequest<T>(
     },
     body: body ? JSON.stringify(body) : undefined,
   });
-  const data = (await res.json()) as T & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || 'تعذر تنفيذ الطلب.');
-  }
-  return data;
+  return parseApiJson<T>(res, 'تعذر تنفيذ الطلب.');
 }
 
 // --- Public Site Settings & Subscription Requests ---
