@@ -1,0 +1,2322 @@
+import 'dotenv/config';
+import express from 'express';
+import type { Request, Response, NextFunction, Express } from 'express';
+import crypto from 'crypto';
+import { GoogleGenAI, Type } from '@google/genai';
+import { createClient } from '@supabase/supabase-js';
+import {
+  hashPassword,
+  loadStore,
+  saveStore,
+  signAdminToken,
+  signStudentToken,
+  verifyAdminToken,
+  verifyPassword,
+  verifyStudentToken,
+} from './serverStore.ts';
+import type {
+  AdminTokenPayload,
+  StoredBot,
+  StoredStudentProfile,
+  StudentDirectoryRecord,
+} from './serverStore.ts';
+import {
+  hydrateStoreFromSupabase,
+  removeDeputyFromSupabase,
+  removeLessonFromSupabase,
+  removeStudentFromSupabase,
+  syncChat,
+  syncDeputy,
+  syncFile,
+  syncLesson,
+  syncNotification,
+  syncOwner,
+  syncQuiz,
+  syncSiteSettings,
+  syncStudentAndBot,
+  syncStudyPlan,
+  syncSubscriptionRequest,
+} from './supabaseSync.ts';
+
+const SUPABASE_URL =
+  process.env.VITE_SUPABASE_URL || 'https://aikffvwrkwbsmgtssjwy.supabase.co';
+const SUPABASE_ANON_KEY =
+  process.env.VITE_SUPABASE_ANON_KEY ||
+  'sb_publishable_NIObMzIX5_aHEGD-d3yBYg_JHHnReQi';
+
+const DEFAULT_AVATAR_URL =
+  '/src/assets/images/student_avatar_default_1796600283256.jpg';
+
+const CANONICAL_APP_URL = 'https://rafiqi-six.vercel.app';
+
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+const ttsAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: 'v1beta',
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+const supabaseAuth = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+interface AuthenticatedRequest extends Request {
+  userId?: string;
+  userEmail?: string;
+  userUsername?: string;
+}
+
+interface AdminAuthenticatedRequest extends Request {
+  admin?: AdminTokenPayload;
+}
+
+function isAllowedOrigin(origin: string): boolean {
+  const trimmed = origin.trim();
+  if (
+    trimmed === CANONICAL_APP_URL ||
+    trimmed === 'http://localhost:3000' ||
+    trimmed === 'http://127.0.0.1:3000' ||
+    (process.env.APP_URL && trimmed === process.env.APP_URL.trim())
+  ) {
+    return true;
+  }
+  if (/^https:\/\/ais-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(trimmed)) {
+    return true;
+  }
+  if (/^https:\/\/rafiqi-[a-z0-9-]+\.vercel\.app$/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+async function safeCloudSync(task: () => Promise<void>): Promise<void> {
+  try {
+    await task();
+  } catch (err) {
+    console.warn('Cloud sync warning:', err);
+  }
+}
+
+function isValidGmail(email: string): boolean {
+  return /^[^\s@]+@gmail\.com$/i.test(email.trim());
+}
+
+async function requireAuth(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+
+    if (!token) {
+      res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً للمتابعة.' });
+      return;
+    }
+
+    const store = loadStore();
+
+    // 1. Verify server-signed Student Bearer token
+    const studentToken = verifyStudentToken(token);
+    if (studentToken) {
+      const matched = store.students.find((s) => s.id === studentToken.studentId);
+      if (!matched) {
+        res.status(401).json({ error: 'حساب الطالب غير موجود.' });
+        return;
+      }
+      if (matched.status === 'suspended') {
+        res.status(403).json({
+          error:
+            'تم إيقاف حسابك من قبل إدارة المنصة. تواصل عبر واتساب لتجديد الاشتراك.',
+        });
+        return;
+      }
+      req.userId = matched.id;
+      req.userEmail = matched.email;
+      req.userUsername = matched.username;
+      next();
+      return;
+    }
+
+    // 2. Fallback: verify Supabase JWT if present
+    const { data, error } = await supabaseAuth.auth.getUser(token);
+    if (error || !data?.user) {
+      res
+        .status(401)
+        .json({ error: 'انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى.' });
+      return;
+    }
+
+    const matchedStudent = store.students.find(
+      (s) =>
+        s.supabaseUserId === data.user.id ||
+        s.email.toLowerCase() === (data.user.email || '').toLowerCase()
+    );
+    if (matchedStudent && matchedStudent.status === 'suspended') {
+      res.status(403).json({
+        error:
+          'تم إيقاف حسابك من قبل إدارة المنصة. تواصل عبر واتساب لتجديد الاشتراك.',
+      });
+      return;
+    }
+
+    req.userId = matchedStudent?.id || data.user.id;
+    req.userEmail = data.user.email || '';
+    req.userUsername =
+      matchedStudent?.username || data.user.email?.split('@')[0] || 'طالب';
+    next();
+  } catch (err) {
+    console.error('Auth verification error:', err);
+    res.status(401).json({ error: 'تعذر التحقق من هوية الطالب.' });
+  }
+}
+
+function requireAdmin(
+  req: AdminAuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.startsWith('Bearer ')
+    ? authHeader.slice(7).trim()
+    : '';
+  const verified = token ? verifyAdminToken(token) : null;
+  if (!verified) {
+    res.status(401).json({ error: 'يرجى تسجيل الدخول بحساب المالك أو النائب.' });
+    return;
+  }
+  req.admin = verified;
+  next();
+}
+
+function ensureProfileAndBotInStore(
+  store: ReturnType<typeof loadStore>,
+  student: StudentDirectoryRecord
+): { profile: StoredStudentProfile; bot: StoredBot; changed: boolean } {
+  let profile = store.studentProfiles[student.id];
+  let changed = false;
+  if (!profile) {
+    profile = {
+      id: student.id,
+      userId: student.id,
+      fullName: student.username,
+      username: student.username,
+      age: student.age,
+      email: student.email,
+      avatarUrl: DEFAULT_AVATAR_URL,
+    };
+    store.studentProfiles[student.id] = profile;
+    changed = true;
+  }
+
+  let bot = store.studentBots[student.id];
+  if (!bot) {
+    bot = {
+      id: `bot-${student.id}`,
+      userId: student.id,
+      botName: 'رفيقي الشخصي',
+      greeting: `أهلاً ${profile.fullName}! أنا رفيقي الخاص بك، أساعدك في فهم دروسك وملفاتك فقط.`,
+    };
+    store.studentBots[student.id] = bot;
+    changed = true;
+  }
+
+  if (changed) {
+    saveStore(store);
+  }
+  return { profile, bot, changed };
+}
+
+function isBlockedHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  if (
+    lower === 'localhost' ||
+    lower === '127.0.0.1' ||
+    lower === '0.0.0.0' ||
+    lower === '::1' ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const ipv4Match = lower.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (
+      a === 10 ||
+      a === 127 ||
+      a === 0 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function detectPlatform(parsedUrl: URL): {
+  platform: string;
+  platformKey: string;
+} {
+  const host = parsedUrl.hostname.toLowerCase().replace(/^www\./, '');
+  if (host.includes('youtube.com') || host === 'youtu.be') {
+    return { platform: 'يوتيوب', platformKey: 'youtube' };
+  }
+  if (host.includes('vimeo.com')) {
+    return { platform: 'فيميو', platformKey: 'vimeo' };
+  }
+  if (host.includes('drive.google.com')) {
+    return { platform: 'جوجل درايف', platformKey: 'drive' };
+  }
+  if (host.includes('loom.com')) {
+    return { platform: 'لوم', platformKey: 'loom' };
+  }
+  if (host.includes('coursera.org')) {
+    return { platform: 'كورسيرا', platformKey: 'coursera' };
+  }
+  if (host.includes('udemy.com')) {
+    return { platform: 'يوديمي', platformKey: 'udemy' };
+  }
+  if (host.includes('khanacademy.org')) {
+    return { platform: 'أكاديمية خان', platformKey: 'khan' };
+  }
+  if (host.includes('edraak.org')) {
+    return { platform: 'إدراك', platformKey: 'edraak' };
+  }
+  if (host.includes('ien.edu.sa')) {
+    return { platform: 'بوابة عين التعليمية', platformKey: 'ien' };
+  }
+  return { platform: host, platformKey: 'web' };
+}
+
+function extractYouTubeId(rawUrl: string): string | null {
+  try {
+    const u = new URL(rawUrl);
+    if (u.hostname.includes('youtu.be')) {
+      return u.pathname.slice(1).split('/')[0] || null;
+    }
+    if (u.searchParams.get('v')) {
+      return u.searchParams.get('v');
+    }
+    const embedMatch = u.pathname.match(/\/(?:embed|shorts|live)\/([^/?]+)/);
+    return embedMatch ? embedMatch[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatGeminiError(err: unknown): { status: number; message: string } {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
+    return {
+      status: 403,
+      message:
+        'مفتاح الذكاء الاصطناعي غير صالح أو غير مضبوط. يرجى التحقق من متغيرات البيئة.',
+    };
+  }
+  if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
+    return {
+      status: 429,
+      message: 'تم تجاوز حد الطلبات مؤقتاً، يرجى المحاولة بعد قليل.',
+    };
+  }
+  return {
+    status: 500,
+    message: 'حدث خطأ أثناء معالجة طلبك. يرجى المحاولة مرة أخرى.',
+  };
+}
+
+function addDaysIso(days: number): string {
+  return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+}
+
+function planToDays(planName: string): number {
+  if (planName.includes('سنوي')) return 365;
+  if (planName.includes('6')) return 180;
+  if (planName.includes('3')) return 90;
+  return 30;
+}
+
+export function createExpressApiApp(): Express {
+  const app = express();
+  app.use(express.json({ limit: '15mb' }));
+
+  // Origin-allowlisted CORS for https://rafiqi-six.vercel.app and local dev
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const origin = req.headers.origin;
+    res.setHeader('Vary', 'Origin');
+    if (origin && isAllowedOrigin(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader(
+        'Access-Control-Allow-Methods',
+        'GET, POST, PUT, PATCH, DELETE, OPTIONS'
+      );
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization'
+      );
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      status: 'ok',
+      appUrl: CANONICAL_APP_URL,
+      cloudPersistence: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
+    });
+  });
+
+  // Hydrate store from Supabase on cold starts / serverless invocations
+  app.use('/api', async (_req: Request, _res: Response, next: NextFunction) => {
+    await hydrateStoreFromSupabase();
+    next();
+  });
+
+  // Public Site Settings (reads freeTrialDays for the Landing Page badge)
+  app.get('/api/site-settings', (_req: Request, res: Response) => {
+    const store = loadStore();
+    res.json({
+      freeTrialDays: store.siteSettings.freeTrialDays,
+      updatedAt: store.siteSettings.updatedAt,
+    });
+  });
+
+  // Public Subscription Request Logger (triggered when clicking "اشترك عبر واتساب")
+  app.post(
+    '/api/subscription-requests',
+    async (req: Request, res: Response) => {
+      const { studentName, contactInfo, planName, priceLabel } = req.body as {
+        studentName?: string;
+        contactInfo?: string;
+        planName?: string;
+        priceLabel?: string;
+      };
+
+      if (!planName || !priceLabel) {
+        res.status(400).json({ error: 'بيانات الباقة مطلوبة.' });
+        return;
+      }
+
+      const store = loadStore();
+      const record = {
+        id: crypto.randomUUID(),
+        studentName: (studentName || 'زائر جديد').trim().slice(0, 80),
+        contactInfo: (contactInfo || 'عبر واتساب').trim().slice(0, 120),
+        planName: planName.trim().slice(0, 60),
+        priceLabel: priceLabel.trim().slice(0, 40),
+        status: 'pending' as const,
+        createdAt: new Date().toISOString(),
+      };
+      store.subscriptionRequests.unshift(record);
+      saveStore(store);
+      await safeCloudSync(() => syncSubscriptionRequest(record));
+
+      res.json({ request: record });
+    }
+  );
+
+  // ---------------- STUDENT INSTANT GMAIL REGISTRATION & LOGIN (NO EMAIL CONFIRMATION) ----------------
+
+  app.post('/api/students/register', async (req: Request, res: Response) => {
+    const { username, gmail, age, password, confirmPassword } = req.body as {
+      username?: string;
+      gmail?: string;
+      age?: number;
+      password?: string;
+      confirmPassword?: string;
+    };
+
+    const cleanUsername = (username || '').trim();
+    const cleanGmail = (gmail || '').trim().toLowerCase();
+    const numAge = Number(age);
+
+    if (!cleanUsername || cleanUsername.length < 2) {
+      res.status(400).json({ error: 'يرجى إدخال اسم مستخدم صحيح.' });
+      return;
+    }
+    if (!isValidGmail(cleanGmail)) {
+      res.status(400).json({
+        error: 'يُسمح بحسابات الجيميل فقط (يجب أن ينتهي بـ @gmail.com).',
+      });
+      return;
+    }
+    if (!Number.isFinite(numAge) || numAge < 6 || numAge > 99) {
+      res.status(400).json({ error: 'يرجى إدخال عمر صحيح بين 6 و 99 سنة.' });
+      return;
+    }
+    if (!password || password.length < 6) {
+      res
+        .status(400)
+        .json({ error: 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.' });
+      return;
+    }
+    if (password !== confirmPassword) {
+      res.status(400).json({ error: 'كلمتا المرور غير متطابقتين.' });
+      return;
+    }
+
+    const store = loadStore();
+    const duplicate = store.students.find(
+      (s) =>
+        s.email.toLowerCase() === cleanGmail ||
+        s.username.toLowerCase() === cleanUsername.toLowerCase()
+    );
+    if (duplicate) {
+      res.status(409).json({
+        error:
+          duplicate.email.toLowerCase() === cleanGmail
+            ? 'حساب الجيميل هذا مسجل مسبقاً. يمكنك تسجيل الدخول مباشرة.'
+            : 'اسم المستخدم هذا مستخدم بالفعل. اختر اسماً آخر.',
+      });
+      return;
+    }
+
+    const trialDays = store.siteSettings.freeTrialDays;
+    const studentId = crypto.randomUUID();
+    const newStudent: StudentDirectoryRecord = {
+      id: studentId,
+      username: cleanUsername,
+      email: cleanGmail,
+      age: numAge,
+      passwordHash: hashPassword(password),
+      status: 'trial',
+      planName: `تجربة مجانية (${trialDays} أيام)`,
+      expiresAt: addDaysIso(trialDays),
+      createdAt: new Date().toISOString(),
+    };
+
+    store.students.unshift(newStudent);
+    const { profile, bot } = ensureProfileAndBotInStore(store, newStudent);
+    saveStore(store);
+    await safeCloudSync(() => syncStudentAndBot(newStudent, profile, bot));
+
+    const token = signStudentToken({
+      studentId: newStudent.id,
+      username: newStudent.username,
+      email: newStudent.email,
+    });
+
+    res.json({
+      token,
+      student: {
+        id: newStudent.id,
+        username: newStudent.username,
+        email: newStudent.email,
+        age: newStudent.age,
+        status: newStudent.status,
+        planName: newStudent.planName,
+        expiresAt: newStudent.expiresAt,
+        createdAt: newStudent.createdAt,
+      },
+      profile,
+      bot,
+    });
+  });
+
+  app.post('/api/students/login', async (req: Request, res: Response) => {
+    const { identifier, password } = req.body as {
+      identifier?: string;
+      password?: string;
+    };
+
+    const cleanId = (identifier || '').trim().toLowerCase();
+    if (!cleanId || !password) {
+      res.status(400).json({
+        error: 'يرجى إدخال اسم المستخدم أو الجيميل مع كلمة المرور.',
+      });
+      return;
+    }
+
+    const store = loadStore();
+    const found = store.students.find(
+      (s) =>
+        s.email.toLowerCase() === cleanId ||
+        s.username.toLowerCase() === cleanId
+    );
+
+    if (!found) {
+      res.status(401).json({
+        error: 'اسم المستخدم أو الجيميل أو كلمة المرور غير صحيحة.',
+      });
+      return;
+    }
+
+    if (found.status === 'suspended') {
+      res.status(403).json({
+        error:
+          'تم إيقاف حسابك من قبل إدارة المنصة. تواصل عبر واتساب لإعادة التفعيل.',
+      });
+      return;
+    }
+
+    let valid = false;
+    let shouldSync = false;
+    if (found.passwordHash) {
+      valid = verifyPassword(password, found.passwordHash);
+    } else if (found.email) {
+      const { data } = await supabaseAuth.auth.signInWithPassword({
+        email: found.email,
+        password,
+      });
+      if (data?.user) {
+        valid = true;
+        found.passwordHash = hashPassword(password);
+        saveStore(store);
+        shouldSync = true;
+      }
+    }
+
+    if (!valid) {
+      res.status(401).json({
+        error: 'اسم المستخدم أو الجيميل أو كلمة المرور غير صحيحة.',
+      });
+      return;
+    }
+
+    const { profile, bot, changed } = ensureProfileAndBotInStore(store, found);
+    if (shouldSync || changed) {
+      await safeCloudSync(() => syncStudentAndBot(found, profile, bot));
+    }
+
+    const token = signStudentToken({
+      studentId: found.id,
+      username: found.username,
+      email: found.email,
+    });
+
+    res.json({
+      token,
+      student: {
+        id: found.id,
+        username: found.username,
+        email: found.email,
+        age: found.age,
+        status: found.status,
+        planName: found.planName,
+        expiresAt: found.expiresAt,
+        createdAt: found.createdAt,
+      },
+      profile,
+      bot,
+    });
+  });
+
+  // Change Student Password Only
+  app.post(
+    '/api/students/change-password',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const { newPassword, confirmPassword } = req.body as {
+        newPassword?: string;
+        confirmPassword?: string;
+      };
+
+      if (!newPassword || newPassword.length < 6) {
+        res
+          .status(400)
+          .json({ error: 'يجب أن تتكون كلمة المرور الجديدة من 6 أحرف على الأقل.' });
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        res.status(400).json({ error: 'كلمتا المرور غير متطابقتين.' });
+        return;
+      }
+
+      const store = loadStore();
+      const student = store.students.find((s) => s.id === req.userId);
+      if (!student) {
+        res.status(404).json({ error: 'حساب الطالب غير موجود.' });
+        return;
+      }
+
+      student.passwordHash = hashPassword(newPassword);
+      saveStore(store);
+      await safeCloudSync(() =>
+        syncStudentAndBot(
+          student,
+          store.studentProfiles[student.id],
+          store.studentBots[student.id]
+        )
+      );
+      res.json({ ok: true });
+    }
+  );
+
+  // ---------------- STUDENT ISOLATED DATA ENDPOINTS ----------------
+
+  app.get(
+    '/api/student-data/bootstrap',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const store = loadStore();
+      const userId = req.userId!;
+      const student = store.students.find((s) => s.id === userId) || null;
+
+      let profile = store.studentProfiles[userId];
+      let bot = store.studentBots[userId];
+      if (!profile || !bot) {
+        if (student) {
+          const ensured = ensureProfileAndBotInStore(store, student);
+          profile = ensured.profile;
+          bot = ensured.bot;
+          if (ensured.changed) {
+            await safeCloudSync(() => syncStudentAndBot(student, profile, bot));
+          }
+        } else {
+          profile = {
+            id: userId,
+            userId,
+            fullName: req.userUsername || 'طالب رفيقي',
+            username: req.userUsername || 'student',
+            age: 18,
+            email: req.userEmail || '',
+            avatarUrl: DEFAULT_AVATAR_URL,
+          };
+          bot = {
+            id: `bot-${userId}`,
+            userId,
+            botName: 'رفيقي الشخصي',
+            greeting: `أهلاً ${profile.fullName}! أنا رفيقي الخاص بك، أساعدك في فهم دروسك وملفاتك فقط.`,
+          };
+        }
+      }
+
+      const lessons = store.studentLessons
+        .filter((l) => l.userId === userId)
+        .sort(
+          (a, b) =>
+            new Date(b.publishedAt || b.createdAt).getTime() -
+            new Date(a.publishedAt || a.createdAt).getTime()
+        );
+      const files = store.studentFiles
+        .filter((f) => f.userId === userId)
+        .sort(
+          (a, b) =>
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+      const quizzes = store.studentQuizzes
+        .filter((q) => q.userId === userId)
+        .sort(
+          (a, b) =>
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+      const plans = store.studentStudyPlans
+        .filter((p) => p.userId === userId)
+        .sort(
+          (a, b) =>
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+
+      const emailLower = (req.userEmail || '').toLowerCase();
+      const notifications = store.notifications.filter(
+        (n) =>
+          n.target === 'all' ||
+          n.target === userId ||
+          n.target.toLowerCase() === emailLower ||
+          n.target.toLowerCase() === (student?.username || '').toLowerCase()
+      );
+
+      res.json({
+        profile,
+        bot,
+        lessons,
+        files,
+        quizzes,
+        plans,
+        studentMeta: student
+          ? {
+              id: student.id,
+              username: student.username,
+              email: student.email,
+              age: student.age,
+              status: student.status,
+              planName: student.planName,
+              expiresAt: student.expiresAt,
+              createdAt: student.createdAt,
+            }
+          : null,
+        notifications,
+      });
+    }
+  );
+
+  app.put(
+    '/api/student-data/profile',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const { fullName, avatarUrl } = req.body as {
+        fullName?: string;
+        avatarUrl?: string;
+      };
+      const store = loadStore();
+      const userId = req.userId!;
+      const profile = store.studentProfiles[userId];
+      if (!profile) {
+        res.status(404).json({ error: 'الملف الشخصي غير موجود.' });
+        return;
+      }
+      if (fullName !== undefined && fullName.trim()) {
+        profile.fullName = fullName.trim();
+      }
+      if (avatarUrl !== undefined) {
+        profile.avatarUrl = avatarUrl;
+      }
+      saveStore(store);
+
+      const student = store.students.find((s) => s.id === userId);
+      if (student) {
+        await safeCloudSync(() =>
+          syncStudentAndBot(student, profile, store.studentBots[userId])
+        );
+      }
+      res.json({ profile });
+    }
+  );
+
+  app.post(
+    '/api/student-data/lessons',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const { title, videoUrl, platform, author, summary, content, publishedAt } =
+        req.body as {
+          title: string;
+          videoUrl: string;
+          platform: string;
+          author?: string;
+          summary: string;
+          content: string;
+          publishedAt?: string;
+        };
+
+      const now = new Date().toISOString();
+      const lesson = {
+        id: crypto.randomUUID(),
+        userId: req.userId!,
+        title: title || 'درس بدون عنوان',
+        videoUrl: videoUrl || '',
+        platform: platform || 'منصة تعليمية',
+        author: author || '',
+        summary: summary || '',
+        content: content || '',
+        publishedAt: publishedAt || now,
+        createdAt: now,
+      };
+      const store = loadStore();
+      store.studentLessons.unshift(lesson);
+      saveStore(store);
+      await safeCloudSync(() => syncLesson(lesson));
+      res.json({ lesson });
+    }
+  );
+
+  app.delete(
+    '/api/student-data/lessons/:id',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const id = String(req.params.id || '');
+      const store = loadStore();
+      store.studentLessons = store.studentLessons.filter(
+        (l) => !(l.id === id && l.userId === req.userId)
+      );
+      saveStore(store);
+      await safeCloudSync(() => removeLessonFromSupabase(id, req.userId!));
+      res.json({ ok: true });
+    }
+  );
+
+  app.post(
+    '/api/student-data/files',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const {
+        lessonId,
+        fileName,
+        fileType,
+        summary,
+        extractedText,
+        previewDataUrl,
+      } = req.body as {
+        lessonId?: string | null;
+        fileName: string;
+        fileType: string;
+        summary: string;
+        extractedText: string;
+        previewDataUrl?: string;
+      };
+
+      const file = {
+        id: crypto.randomUUID(),
+        userId: req.userId!,
+        lessonId: lessonId || null,
+        fileName,
+        fileType,
+        summary,
+        extractedText,
+        previewDataUrl:
+          previewDataUrl && previewDataUrl.length < 180000 ? previewDataUrl : '',
+        createdAt: new Date().toISOString(),
+      };
+      const store = loadStore();
+      store.studentFiles.unshift(file);
+      saveStore(store);
+      await safeCloudSync(() => syncFile(file));
+      res.json({ file });
+    }
+  );
+
+  app.get(
+    '/api/student-data/chats',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const lessonId =
+        typeof req.query.lessonId === 'string' ? req.query.lessonId : null;
+      const store = loadStore();
+      const chats = store.studentChats
+        .filter(
+          (c) => c.userId === req.userId && (!lessonId || c.lessonId === lessonId)
+        )
+        .sort(
+          (a, b) =>
+            new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+        );
+      res.json({ chats });
+    }
+  );
+
+  app.post(
+    '/api/student-data/chats',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const { lessonId, role, content, mode } = req.body as {
+        lessonId?: string | null;
+        role: 'user' | 'assistant';
+        content: string;
+        mode: 'text' | 'voice';
+      };
+
+      const msg = {
+        id: crypto.randomUUID(),
+        userId: req.userId!,
+        lessonId: lessonId || null,
+        role: role === 'user' ? ('user' as const) : ('assistant' as const),
+        content,
+        mode: mode === 'voice' ? ('voice' as const) : ('text' as const),
+        createdAt: new Date().toISOString(),
+      };
+      const store = loadStore();
+      store.studentChats.push(msg);
+      saveStore(store);
+      await safeCloudSync(() => syncChat(msg));
+      res.json({ chat: msg });
+    }
+  );
+
+  app.post(
+    '/api/student-data/quizzes',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const { lessonId, lessonTitle, score, totalQuestions, questions } =
+        req.body as {
+          lessonId?: string | null;
+          lessonTitle: string;
+          score: number;
+          totalQuestions: number;
+          questions: Array<{
+            question: string;
+            difficulty: string;
+            options: string[];
+            correctIndex: number;
+            explanation: string;
+          }>;
+        };
+
+      const quiz = {
+        id: crypto.randomUUID(),
+        userId: req.userId!,
+        lessonId: lessonId || null,
+        lessonTitle,
+        score,
+        totalQuestions,
+        questions,
+        createdAt: new Date().toISOString(),
+      };
+      const store = loadStore();
+      store.studentQuizzes.unshift(quiz);
+      saveStore(store);
+      await safeCloudSync(() => syncQuiz(quiz));
+      res.json({ quiz });
+    }
+  );
+
+  app.post(
+    '/api/student-data/study-plans',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const { summaryNote, days } = req.body as {
+        summaryNote: string;
+        days: Array<{
+          day: string;
+          focusLesson: string;
+          task: string;
+          duration: string;
+          isOldLessonReminder: boolean;
+          completed?: boolean;
+        }>;
+      };
+
+      const plan = {
+        id: crypto.randomUUID(),
+        userId: req.userId!,
+        summaryNote,
+        days,
+        createdAt: new Date().toISOString(),
+      };
+      const store = loadStore();
+      store.studentStudyPlans.unshift(plan);
+      saveStore(store);
+      await safeCloudSync(() => syncStudyPlan(plan));
+      res.json({ plan });
+    }
+  );
+
+  app.put(
+    '/api/student-data/study-plans/:id',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const id = String(req.params.id || '');
+      const { summaryNote, days } = req.body as {
+        summaryNote?: string;
+        days?: Array<{
+          day: string;
+          focusLesson: string;
+          task: string;
+          duration: string;
+          isOldLessonReminder: boolean;
+          completed?: boolean;
+        }>;
+      };
+
+      const store = loadStore();
+      const plan = store.studentStudyPlans.find(
+        (p) => p.id === id && p.userId === req.userId
+      );
+      if (!plan) {
+        res.status(404).json({ error: 'الخطة غير موجودة.' });
+        return;
+      }
+      if (summaryNote !== undefined) plan.summaryNote = summaryNote;
+      if (days !== undefined) plan.days = days;
+      saveStore(store);
+      await safeCloudSync(() => syncStudyPlan(plan));
+      res.json({ plan });
+    }
+  );
+
+  // ---------------- OWNER & DEPUTY AUTH + DASHBOARD APIs ----------------
+  // Strict Privacy: Owner/Deputy endpoints ONLY expose account metadata, NEVER student chats, lessons, files, or quizzes.
+
+  app.get('/api/owner/status', (_req: Request, res: Response) => {
+    const store = loadStore();
+    res.json({ initialized: Boolean(store.owner) });
+  });
+
+  app.post('/api/owner/setup', async (req: Request, res: Response) => {
+    const { username, password, confirmPassword } = req.body as {
+      username?: string;
+      password?: string;
+      confirmPassword?: string;
+    };
+
+    const store = loadStore();
+    if (store.owner) {
+      res.status(409).json({
+        error: 'تم إعداد حساب المالك مسبقاً. يرجى تسجيل الدخول.',
+      });
+      return;
+    }
+
+    const cleanUser = (username || '').trim();
+    if (!cleanUser || cleanUser.length < 2) {
+      res.status(400).json({ error: 'يرجى إدخال اسم مستخدم صحيح للمالك.' });
+      return;
+    }
+    if (!password || password.length < 6) {
+      res
+        .status(400)
+        .json({ error: 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.' });
+      return;
+    }
+    if (password !== confirmPassword) {
+      res.status(400).json({ error: 'كلمتا المرور غير متطابقتين.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    store.owner = {
+      username: cleanUser,
+      passwordHash: hashPassword(password),
+      createdAt: now,
+      updatedAt: now,
+    };
+    saveStore(store);
+    await safeCloudSync(() => syncOwner(store.owner!));
+
+    const token = signAdminToken({ role: 'owner', username: cleanUser });
+    res.json({ token, role: 'owner', username: cleanUser });
+  });
+
+  app.post('/api/owner/login', (req: Request, res: Response) => {
+    const { username, password } = req.body as {
+      username?: string;
+      password?: string;
+    };
+
+    const store = loadStore();
+    if (!store.owner) {
+      res
+        .status(400)
+        .json({ error: 'لم يتم إنشاء حساب المالك بعد. قم بالإعداد أولاً.' });
+      return;
+    }
+
+    const cleanUser = (username || '').trim();
+    if (!cleanUser || !password) {
+      res.status(400).json({ error: 'يرجى إدخال اسم المستخدم وكلمة المرور.' });
+      return;
+    }
+
+    if (
+      cleanUser.toLowerCase() === store.owner.username.toLowerCase() &&
+      verifyPassword(password, store.owner.passwordHash)
+    ) {
+      const token = signAdminToken({
+        role: 'owner',
+        username: store.owner.username,
+      });
+      res.json({ token, role: 'owner', username: store.owner.username });
+      return;
+    }
+
+    const deputy = store.deputies.find(
+      (d) =>
+        d.username.toLowerCase() === cleanUser.toLowerCase() &&
+        verifyPassword(password, d.passwordHash)
+    );
+    if (deputy) {
+      const token = signAdminToken({
+        role: 'deputy',
+        username: deputy.username,
+      });
+      res.json({ token, role: 'deputy', username: deputy.username });
+      return;
+    }
+
+    res.status(401).json({ error: 'اسم المستخدم أو كلمة المرور غير صحيحة.' });
+  });
+
+  app.get(
+    '/api/owner/dashboard',
+    requireAdmin,
+    (req: AdminAuthenticatedRequest, res: Response) => {
+      const store = loadStore();
+      const activeSubscribersCount = store.students.filter(
+        (s) => s.status === 'active'
+      ).length;
+      const trialStudentsCount = store.students.filter(
+        (s) => s.status === 'trial'
+      ).length;
+
+      res.json({
+        role: req.admin?.role,
+        username: req.admin?.username,
+        freeTrialDays: store.siteSettings.freeTrialDays,
+        stats: {
+          activeSubscribersCount,
+          trialStudentsCount,
+          totalStudentsCount: store.students.length,
+          pendingRequestsCount: store.subscriptionRequests.filter(
+            (r) => r.status === 'pending'
+          ).length,
+        },
+        students: store.students.map((s) => ({
+          id: s.id,
+          username: s.username,
+          email: s.email,
+          age: s.age,
+          status: s.status,
+          planName: s.planName,
+          expiresAt: s.expiresAt,
+          createdAt: s.createdAt,
+        })),
+        subscriptionRequests: store.subscriptionRequests,
+        notifications: store.notifications,
+        deputies:
+          req.admin?.role === 'owner'
+            ? store.deputies.map((d) => ({
+                id: d.id,
+                username: d.username,
+                createdAt: d.createdAt,
+              }))
+            : [],
+      });
+    }
+  );
+
+  app.put(
+    '/api/owner/trial-days',
+    requireAdmin,
+    async (req: AdminAuthenticatedRequest, res: Response) => {
+      const days = Number((req.body as { days?: number }).days);
+      if (!Number.isFinite(days) || days < 0 || days > 365) {
+        res
+          .status(400)
+          .json({ error: 'يرجى إدخال عدد أيام صحيح بين 0 و 365.' });
+        return;
+      }
+
+      const store = loadStore();
+      store.siteSettings.freeTrialDays = Math.round(days);
+      store.siteSettings.updatedAt = new Date().toISOString();
+      saveStore(store);
+      await safeCloudSync(() =>
+        syncSiteSettings(store.siteSettings.freeTrialDays)
+      );
+
+      res.json({ freeTrialDays: store.siteSettings.freeTrialDays });
+    }
+  );
+
+  app.post(
+    '/api/owner/students',
+    requireAdmin,
+    async (req: AdminAuthenticatedRequest, res: Response) => {
+      const { username, email, age, password, status, planName } = req.body as {
+        username?: string;
+        email?: string;
+        age?: number;
+        password?: string;
+        status?: 'trial' | 'active';
+        planName?: string;
+      };
+
+      const cleanEmail = (email || '').trim().toLowerCase();
+      const cleanUsername = (username || '').trim();
+      if (
+        !cleanUsername ||
+        !isValidGmail(cleanEmail) ||
+        !password ||
+        password.length < 6
+      ) {
+        res.status(400).json({
+          error:
+            'يرجى إدخال اسم المستخدم وحساب جيميل (@gmail.com) وكلمة مرور (6 أحرف على الأقل).',
+        });
+        return;
+      }
+
+      const store = loadStore();
+      if (
+        store.students.some(
+          (s) =>
+            s.email.toLowerCase() === cleanEmail ||
+            s.username.toLowerCase() === cleanUsername.toLowerCase()
+        )
+      ) {
+        res
+          .status(409)
+          .json({ error: 'يوجد طالب مسجل بنفس اسم المستخدم أو الجيميل.' });
+        return;
+      }
+
+      const chosenStatus = status === 'active' ? 'active' : 'trial';
+      const chosenPlan =
+        chosenStatus === 'active'
+          ? planName || 'اشتراك شهري'
+          : `تجربة مجانية (${store.siteSettings.freeTrialDays} أيام)`;
+      const days =
+        chosenStatus === 'active'
+          ? planToDays(chosenPlan)
+          : store.siteSettings.freeTrialDays;
+
+      const student: StudentDirectoryRecord = {
+        id: crypto.randomUUID(),
+        username: cleanUsername,
+        email: cleanEmail,
+        age: Number(age) || 18,
+        passwordHash: hashPassword(password),
+        status: chosenStatus,
+        planName: chosenPlan,
+        expiresAt: addDaysIso(days),
+        createdAt: new Date().toISOString(),
+      };
+
+      store.students.unshift(student);
+      const { profile, bot } = ensureProfileAndBotInStore(store, student);
+      saveStore(store);
+      await safeCloudSync(() => syncStudentAndBot(student, profile, bot));
+
+      res.json({
+        student: {
+          id: student.id,
+          username: student.username,
+          email: student.email,
+          age: student.age,
+          status: student.status,
+          planName: student.planName,
+          expiresAt: student.expiresAt,
+          createdAt: student.createdAt,
+        },
+      });
+    }
+  );
+
+  app.patch(
+    '/api/owner/students/:id/status',
+    requireAdmin,
+    async (req: AdminAuthenticatedRequest, res: Response) => {
+      const id = String(req.params.id || '');
+      const { status } = req.body as {
+        status?: 'trial' | 'active' | 'suspended';
+      };
+
+      if (status !== 'trial' && status !== 'active' && status !== 'suspended') {
+        res.status(400).json({ error: 'حالة الحساب غير صالحة.' });
+        return;
+      }
+
+      const store = loadStore();
+      const student = store.students.find((s) => s.id === id);
+      if (!student) {
+        res.status(404).json({ error: 'لم يتم العثور على الطالب.' });
+        return;
+      }
+
+      student.status = status;
+      saveStore(store);
+      await safeCloudSync(() =>
+        syncStudentAndBot(
+          student,
+          store.studentProfiles[student.id],
+          store.studentBots[student.id]
+        )
+      );
+      res.json({ student });
+    }
+  );
+
+  app.delete(
+    '/api/owner/students/:id',
+    requireAdmin,
+    async (req: AdminAuthenticatedRequest, res: Response) => {
+      const id = String(req.params.id || '');
+      const store = loadStore();
+      const before = store.students.length;
+      store.students = store.students.filter((s) => s.id !== id);
+      if (store.students.length === before) {
+        res.status(404).json({ error: 'لم يتم العثور على الطالب.' });
+        return;
+      }
+      delete store.studentProfiles[id];
+      delete store.studentBots[id];
+      store.studentLessons = store.studentLessons.filter((l) => l.userId !== id);
+      store.studentFiles = store.studentFiles.filter((f) => f.userId !== id);
+      store.studentChats = store.studentChats.filter((c) => c.userId !== id);
+      store.studentQuizzes = store.studentQuizzes.filter((q) => q.userId !== id);
+      store.studentStudyPlans = store.studentStudyPlans.filter(
+        (p) => p.userId !== id
+      );
+      saveStore(store);
+      await safeCloudSync(() => removeStudentFromSupabase(id));
+      res.json({ deletedId: id });
+    }
+  );
+
+  app.post(
+    '/api/owner/students/:id/renew',
+    requireAdmin,
+    async (req: AdminAuthenticatedRequest, res: Response) => {
+      const id = String(req.params.id || '');
+      const { planName } = req.body as { planName?: string };
+      const chosenPlan = planName || 'اشتراك شهري';
+      const days = planToDays(chosenPlan);
+
+      const store = loadStore();
+      const student = store.students.find((s) => s.id === id);
+      if (!student) {
+        res.status(404).json({ error: 'لم يتم العثور على الطالب.' });
+        return;
+      }
+
+      student.status = 'active';
+      student.planName = chosenPlan;
+      student.expiresAt = addDaysIso(days);
+      saveStore(store);
+      await safeCloudSync(() =>
+        syncStudentAndBot(
+          student,
+          store.studentProfiles[student.id],
+          store.studentBots[student.id]
+        )
+      );
+
+      res.json({ student });
+    }
+  );
+
+  app.post(
+    '/api/owner/notifications',
+    requireAdmin,
+    async (req: AdminAuthenticatedRequest, res: Response) => {
+      const { target, title, message } = req.body as {
+        target?: string;
+        title?: string;
+        message?: string;
+      };
+
+      if (!message || !message.trim()) {
+        res.status(400).json({ error: 'يرجى كتابة نص الإشعار.' });
+        return;
+      }
+
+      const store = loadStore();
+      const note = {
+        id: crypto.randomUUID(),
+        target: (target || 'all').trim(),
+        title: (title || 'تذكير بتجديد الاشتراك').trim(),
+        message: message.trim(),
+        createdAt: new Date().toISOString(),
+      };
+      store.notifications.unshift(note);
+      saveStore(store);
+      await safeCloudSync(() => syncNotification(note));
+
+      res.json({ notification: note });
+    }
+  );
+
+  app.patch(
+    '/api/owner/subscription-requests/:id',
+    requireAdmin,
+    async (req: AdminAuthenticatedRequest, res: Response) => {
+      const id = String(req.params.id || '');
+      const store = loadStore();
+      const reqItem = store.subscriptionRequests.find((r) => r.id === id);
+      if (!reqItem) {
+        res.status(404).json({ error: 'الطلب غير موجود.' });
+        return;
+      }
+      reqItem.status = 'handled';
+      saveStore(store);
+      await safeCloudSync(() => syncSubscriptionRequest(reqItem));
+      res.json({ request: reqItem });
+    }
+  );
+
+  app.put(
+    '/api/owner/credentials',
+    requireAdmin,
+    async (req: AdminAuthenticatedRequest, res: Response) => {
+      if (req.admin?.role !== 'owner') {
+        res.status(403).json({ error: 'هذا الإجراء متاح للمالك الأساسي فقط.' });
+        return;
+      }
+
+      const { currentPassword, newUsername, newPassword } = req.body as {
+        currentPassword?: string;
+        newUsername?: string;
+        newPassword?: string;
+      };
+
+      const store = loadStore();
+      if (!store.owner || !currentPassword) {
+        res.status(400).json({ error: 'يرجى إدخال كلمة المرور الحالية.' });
+        return;
+      }
+
+      if (!verifyPassword(currentPassword, store.owner.passwordHash)) {
+        res.status(401).json({ error: 'كلمة المرور الحالية غير صحيحة.' });
+        return;
+      }
+
+      if (newUsername && newUsername.trim().length >= 2) {
+        store.owner.username = newUsername.trim();
+      }
+      if (newPassword) {
+        if (newPassword.length < 6) {
+          res
+            .status(400)
+            .json({ error: 'كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.' });
+          return;
+        }
+        store.owner.passwordHash = hashPassword(newPassword);
+      }
+      store.owner.updatedAt = new Date().toISOString();
+      saveStore(store);
+      await safeCloudSync(() => syncOwner(store.owner!));
+
+      const newToken = signAdminToken({
+        role: 'owner',
+        username: store.owner.username,
+      });
+      res.json({ username: store.owner.username, token: newToken });
+    }
+  );
+
+  app.post(
+    '/api/owner/deputies',
+    requireAdmin,
+    async (req: AdminAuthenticatedRequest, res: Response) => {
+      if (req.admin?.role !== 'owner') {
+        res.status(403).json({ error: 'إضافة نائب متاحة للمالك الأساسي فقط.' });
+        return;
+      }
+
+      const { username, password } = req.body as {
+        username?: string;
+        password?: string;
+      };
+
+      const cleanUser = (username || '').trim();
+      if (!cleanUser || !password || password.length < 6) {
+        res.status(400).json({
+          error: 'أدخل اسم مستخدم وكلمة مرور (6 أحرف على الأقل) للنائب.',
+        });
+        return;
+      }
+
+      const store = loadStore();
+      if (
+        store.owner?.username.toLowerCase() === cleanUser.toLowerCase() ||
+        store.deputies.some(
+          (d) => d.username.toLowerCase() === cleanUser.toLowerCase()
+        )
+      ) {
+        res.status(409).json({ error: 'اسم المستخدم مستخدم بالفعل.' });
+        return;
+      }
+
+      const deputy = {
+        id: crypto.randomUUID(),
+        username: cleanUser,
+        passwordHash: hashPassword(password),
+        createdAt: new Date().toISOString(),
+      };
+      store.deputies.push(deputy);
+      saveStore(store);
+      await safeCloudSync(() => syncDeputy(deputy));
+
+      res.json({
+        deputy: {
+          id: deputy.id,
+          username: deputy.username,
+          createdAt: deputy.createdAt,
+        },
+      });
+    }
+  );
+
+  app.delete(
+    '/api/owner/deputies/:id',
+    requireAdmin,
+    async (req: AdminAuthenticatedRequest, res: Response) => {
+      if (req.admin?.role !== 'owner') {
+        res.status(403).json({ error: 'هذا الإجراء متاح للمالك الأساسي فقط.' });
+        return;
+      }
+      const id = String(req.params.id || '');
+      const store = loadStore();
+      store.deputies = store.deputies.filter((d) => d.id !== id);
+      saveStore(store);
+      await safeCloudSync(() => removeDeputyFromSupabase(id));
+      res.json({ deletedId: id });
+    }
+  );
+
+  // ---------------- STUDENT AI ENDPOINTS ----------------
+
+  app.post(
+    '/api/lessons/analyze',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const { url, title, notes } = req.body as {
+          url?: string;
+          title?: string;
+          notes?: string;
+        };
+
+        if (!url || typeof url !== 'string' || !url.trim()) {
+          res.status(400).json({ error: 'يرجى إدخال رابط الدرس الصحيح.' });
+          return;
+        }
+
+        let parsed: URL;
+        try {
+          parsed = new URL(url.trim());
+        } catch {
+          res.status(400).json({ error: 'صيغة الرابط غير صحيحة.' });
+          return;
+        }
+
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          res.status(400).json({ error: 'يجب أن يبدأ الرابط بـ https أو http.' });
+          return;
+        }
+
+        if (isBlockedHostname(parsed.hostname)) {
+          res.status(400).json({ error: 'هذا الرابط غير مسموح به.' });
+          return;
+        }
+
+        const { platform, platformKey } = detectPlatform(parsed);
+        let detectedTitle = typeof title === 'string' ? title.trim() : '';
+        let author = '';
+        let publishedAt = new Date().toISOString();
+
+        if (platformKey === 'youtube') {
+          const ytId = extractYouTubeId(parsed.toString());
+          const canonical = ytId
+            ? `https://www.youtube.com/watch?v=${encodeURIComponent(ytId)}`
+            : parsed.toString();
+          try {
+            const oembedRes = await fetch(
+              `https://www.youtube.com/oembed?url=${encodeURIComponent(canonical)}&format=json`,
+              { signal: AbortSignal.timeout(6000) }
+            );
+            if (oembedRes.ok) {
+              const oembed = (await oembedRes.json()) as {
+                title?: string;
+                author_name?: string;
+              };
+              if (!detectedTitle && oembed.title) {
+                detectedTitle = oembed.title;
+              }
+              if (oembed.author_name) {
+                author = oembed.author_name;
+              }
+            }
+          } catch {
+            // Continue gracefully
+          }
+        } else if (platformKey === 'vimeo') {
+          try {
+            const oembedRes = await fetch(
+              `https://vimeo.com/api/oembed.json?url=${encodeURIComponent(parsed.toString())}`,
+              { signal: AbortSignal.timeout(6000) }
+            );
+            if (oembedRes.ok) {
+              const oembed = (await oembedRes.json()) as {
+                title?: string;
+                author_name?: string;
+                upload_date?: string;
+              };
+              if (!detectedTitle && oembed.title) {
+                detectedTitle = oembed.title;
+              }
+              if (oembed.author_name) {
+                author = oembed.author_name;
+              }
+              if (oembed.upload_date) {
+                const parsedDate = new Date(oembed.upload_date);
+                if (!Number.isNaN(parsedDate.getTime())) {
+                  publishedAt = parsedDate.toISOString();
+                }
+              }
+            }
+          } catch {
+            // Continue gracefully
+          }
+        }
+
+        const prompt = `أنت مساعد دراسي ذكي باللغة العربية اسمك "رفيقي".
+قام الطالب بإضافة درس جديد من منصة "${platform}":
+- الرابط: ${parsed.toString()}
+- العنوان المبدئي: ${detectedTitle || 'غير محدد'}
+- اسم القناة أو المقدم: ${author || 'غير محدد'}
+- ملاحظات أو نص الدرس الذي أضافه الطالب: ${notes?.trim() || 'لا توجد ملاحظات إضافية'}
+
+المطلوب بصيغة JSON:
+1. "title": عنوان واضح وجذاب ومباشر للدرس باللغة العربية (استخدم العنوان المبدئي أو ترجمه/صغه بوضوح إذا كان إنجليزياً مع الحفاظ على المصطلحات الأساسية).
+2. "summary": ملخص تعليمي منظم ومفيد لما يتناوله الدرس باللغة العربية (3-5 جمل مركزة).
+3. "studyContent": نص دراسي منظم يتضمن المفاهيم الأساسية والنقاط المهمة المستفادة من عنوان الدرس وملاحظات الطالب وموضوعه التعليمي ليكون مرجعاً للبوت لاحقاً.`;
+
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING },
+                summary: { type: Type.STRING },
+                studyContent: { type: Type.STRING },
+              },
+              required: ['title', 'summary', 'studyContent'],
+            },
+          },
+        });
+
+        const parsedJson = JSON.parse((response.text || '{}').trim()) as {
+          title?: string;
+          summary?: string;
+          studyContent?: string;
+        };
+
+        const finalTitle =
+          detectedTitle || parsedJson.title || `درس من ${platform}`;
+        const combinedContent = [
+          notes?.trim() ? `ملاحظات الطالب:\n${notes.trim()}` : '',
+          parsedJson.studyContent || '',
+          parsedJson.summary ? `\nملخص الدرس:\n${parsedJson.summary}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+        res.json({
+          title: finalTitle,
+          platform,
+          author,
+          publishedAt,
+          summary: parsedJson.summary || '',
+          content: combinedContent,
+        });
+      } catch (err) {
+        console.error('Lesson analyze error:', err);
+        const formatted = formatGeminiError(err);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/files/analyze',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const { fileName, mimeType, base64Data, textContent, lessonTitle } =
+          req.body as {
+            fileName?: string;
+            mimeType?: string;
+            base64Data?: string;
+            textContent?: string;
+            lessonTitle?: string;
+          };
+
+        if (!fileName || (!base64Data && !textContent)) {
+          res
+            .status(400)
+            .json({ error: 'يرجى اختيار ملف أو صورة صالحة للتحليل.' });
+          return;
+        }
+
+        const safeMime = (mimeType || 'application/octet-stream').toLowerCase();
+        const isMultimodal =
+          safeMime.startsWith('image/') || safeMime === 'application/pdf';
+
+        const instructionText = `أنت "رفيقي"، مساعد دراسي ذكي للطالب.
+قام الطالب برفع ملف بعنوان "${fileName}"${lessonTitle ? ` مرتبط بالدرس "${lessonTitle}"` : ''}.
+اقرأ محتوى الملف أو الصورة بدقة تامة واستخرج كل النصوص والمعلومات العلمية والمفاهيم الموجودة فيه.
+أعد النتيجة بصيغة JSON تحتوي على:
+- "suggestedTitle": عنوان دراسي مناسب للملف باللغة العربية.
+- "summary": ملخص واضح ومرتب لأهم نقاط الملف باللغة العربية.
+- "extractedText": النص والمحتوى الدراسي الكامل المستخرج من الملف أو الصورة بدقة لكي يعتمد عليه البوت في الإجابة والاختبارات.`;
+
+        const parts: Array<
+          | { text: string }
+          | { inlineData: { mimeType: string; data: string } }
+        > = [];
+
+        if (isMultimodal && base64Data) {
+          parts.push({
+            inlineData: {
+              mimeType: safeMime,
+              data: base64Data,
+            },
+          });
+          parts.push({ text: instructionText });
+        } else {
+          const decodedText =
+            textContent ||
+            (base64Data
+              ? Buffer.from(base64Data, 'base64').toString('utf8')
+              : '');
+          parts.push({
+            text: `${instructionText}\n\nمحتوى الملف النصي:\n${decodedText.slice(0, 30000)}`,
+          });
+        }
+
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: { parts },
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                suggestedTitle: { type: Type.STRING },
+                summary: { type: Type.STRING },
+                extractedText: { type: Type.STRING },
+              },
+              required: ['suggestedTitle', 'summary', 'extractedText'],
+            },
+          },
+        });
+
+        const parsedJson = JSON.parse((response.text || '{}').trim()) as {
+          suggestedTitle?: string;
+          summary?: string;
+          extractedText?: string;
+        };
+
+        res.json({
+          suggestedTitle: parsedJson.suggestedTitle || fileName,
+          summary: parsedJson.summary || '',
+          extractedText: parsedJson.extractedText || '',
+        });
+      } catch (err) {
+        console.error('File analyze error:', err);
+        const formatted = formatGeminiError(err);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/chat',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const {
+          message,
+          lesson,
+          relatedFiles,
+          history,
+          botName,
+          mode,
+          actionType,
+        } = req.body as {
+          message?: string;
+          lesson?: {
+            title?: string;
+            platform?: string;
+            videoUrl?: string;
+            content?: string;
+            summary?: string;
+          } | null;
+          relatedFiles?: Array<{
+            fileName?: string;
+            extractedText?: string;
+            summary?: string;
+          }>;
+          history?: Array<{ role: string; content: string }>;
+          botName?: string;
+          mode?: 'text' | 'voice';
+          actionType?: 'chat' | 'summarize';
+        };
+
+        if (!message || typeof message !== 'string') {
+          res.status(400).json({ error: 'يرجى كتابة سؤالك أولاً.' });
+          return;
+        }
+
+        const filesContext = (relatedFiles || [])
+          .map(
+            (f, idx) =>
+              `ملف مرفق ${idx + 1} (${f.fileName || 'ملف'}):\n${f.extractedText || f.summary || ''}`
+          )
+          .join('\n\n');
+
+        const lessonContext = lesson
+          ? `عنوان الدرس: ${lesson.title || 'غير محدد'}
+المنصة: ${lesson.platform || 'غير محدد'}
+محتوى الدرس وملخصه:
+${lesson.content || lesson.summary || 'لا يوجد نص تفصيلي مضاف بعد.'}`
+          : 'لم يحدد الطالب درساً بعد.';
+
+        const hasContext = Boolean(
+          (lesson && (lesson.content || lesson.summary || lesson.title)) ||
+            filesContext.trim()
+        );
+
+        const systemInstruction = `أنت "${botName || 'رفيقي'}"، البوت الدراسي الشخصي والخاص بهذا الطالب فقط.
+قواعدك الصارمة:
+1. أجب باللغة العربية الواضحة، الودودة، والمشجعة للطالب.
+2. التزم التزاماً صارماً بالإجابة من محتوى الدرس والملفات المرفقة الخاصة بهذا الطالب فقط، ولا تخرج عن موضوع الدرس أبداً.
+3. إذا سأل الطالب سؤالاً خارج نطاق الدرس الحالي أو لا توجد معلومات عنه في الدرس، اعتذر بلطف وأخبره أنك مخصص للإجابة من الدرس الحالي فقط، واقترح عليه نقاطاً من داخل الدرس ليسأل عنها.
+4. ${
+          mode === 'voice'
+            ? 'الوضع الحالي هو الوضع الصوتي: اجعل إجابتك مركزة ومباشرة وطبيعية للقراءة الصوتية دون رموز تنسيق مثل النجوم ** أو القوائم المعقدة.'
+            : 'نظم إجابتك بنقاط واضحة وسهلة القراءة على شاشة الجوال.'
+        }
+${
+  actionType === 'summarize'
+    ? '5. طلب الطالب تلخيص الدرس: قدم ملخصاً شاملاً ومرتباً للنقاط الرئيسية والمفاهيم الأساسية في الدرس الحالي فقط.'
+    : ''
+}
+
+--- بيانات الدرس الحالي للطالب ---
+${lessonContext}
+
+${filesContext ? `--- الملفات والصور المرفوعة من الطالب ---\n${filesContext}` : ''}`;
+
+        if (!hasContext) {
+          res.json({
+            reply:
+              'أهلاً بك! لم تضف درساً أو ملفاً بعد لأشرح لك منه. أضف رابط درس جديد أو ارفع صورة أو ملفاً من صفحتك الشخصية وسأكون جاهزاً لمساعدتك فوراً!',
+          });
+          return;
+        }
+
+        const conversationText = (history || [])
+          .slice(-8)
+          .map(
+            (h) =>
+              `${h.role === 'user' ? 'الطالب' : 'رفيقي'}: ${h.content}`
+          )
+          .join('\n');
+
+        const fullPrompt = conversationText
+          ? `${conversationText}\nالطالب: ${message}\nرفيقي:`
+          : `الطالب: ${message}`;
+
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: fullPrompt,
+          config: {
+            systemInstruction,
+          },
+        });
+
+        res.json({
+          reply:
+            response.text?.trim() ||
+            'لم أتمكن من صياغة إجابة الآن، حاول طرح السؤال بطريقة أخرى من الدرس.',
+        });
+      } catch (err) {
+        console.error('Chat error:', err);
+        const formatted = formatGeminiError(err);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/quiz/generate',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const { lesson, relatedFiles } = req.body as {
+          lesson?: {
+            title?: string;
+            content?: string;
+            summary?: string;
+          } | null;
+          relatedFiles?: Array<{
+            fileName?: string;
+            extractedText?: string;
+            summary?: string;
+          }>;
+        };
+
+        if (!lesson && (!relatedFiles || relatedFiles.length === 0)) {
+          res
+            .status(400)
+            .json({ error: 'يرجى اختيار درس لإنشاء الاختبار منه.' });
+          return;
+        }
+
+        const filesText = (relatedFiles || [])
+          .map((f) => `${f.fileName}: ${f.extractedText || f.summary || ''}`)
+          .join('\n');
+
+        const prompt = `أنشئ اختباراً تعليمياً من 5 أسئلة اختيار من متعدد باللغة العربية اعتماداً على محتوى هذا الدرس فقط:
+عنوان الدرس: ${lesson?.title || 'درس الطالب'}
+المحتوى:
+${lesson?.content || lesson?.summary || ''}
+${filesText}
+
+شروط الأسئلة الصارمة:
+- بالضبط 5 أسئلة.
+- السؤال 1 والسؤال 2 بمستوى: "سهل"
+- السؤال 3 والسؤال 4 بمستوى: "متوسط"
+- السؤال 5 بمستوى: "صعب"
+- لكل سؤال 4 خيارات واضحة ومختلفة (options)، ورقم الإجابة الصحيحة (correctIndex من 0 إلى 3)، وشرح مختصر للإجابة من الدرس (explanation).`;
+
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                questions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      question: { type: Type.STRING },
+                      difficulty: { type: Type.STRING },
+                      options: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
+                      },
+                      correctIndex: { type: Type.INTEGER },
+                      explanation: { type: Type.STRING },
+                    },
+                    required: [
+                      'question',
+                      'difficulty',
+                      'options',
+                      'correctIndex',
+                      'explanation',
+                    ],
+                  },
+                },
+              },
+              required: ['questions'],
+            },
+          },
+        });
+
+        const parsed = JSON.parse((response.text || '{}').trim()) as {
+          questions?: Array<{
+            question: string;
+            difficulty: string;
+            options: string[];
+            correctIndex: number;
+            explanation: string;
+          }>;
+        };
+
+        res.json({ questions: (parsed.questions || []).slice(0, 5) });
+      } catch (err) {
+        console.error('Quiz generate error:', err);
+        const formatted = formatGeminiError(err);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/flashcards',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const { lesson, relatedFiles } = req.body as {
+          lesson?: {
+            title?: string;
+            content?: string;
+            summary?: string;
+          } | null;
+          relatedFiles?: Array<{
+            fileName?: string;
+            extractedText?: string;
+            summary?: string;
+          }>;
+        };
+
+        if (!lesson && (!relatedFiles || relatedFiles.length === 0)) {
+          res
+            .status(400)
+            .json({ error: 'يرجى اختيار درس لإنشاء بطاقات المراجعة.' });
+          return;
+        }
+
+        const filesText = (relatedFiles || [])
+          .map((f) => `${f.fileName}: ${f.extractedText || f.summary || ''}`)
+          .join('\n');
+
+        const prompt = `أنشئ 6 بطاقات مراجعة ذكية (Flashcards) باللغة العربية من هذا الدرس فقط لمساعدة الطالب على الحفظ والفهم السريع:
+عنوان الدرس: ${lesson?.title || 'درس الطالب'}
+المحتوى:
+${lesson?.content || lesson?.summary || ''}
+${filesText}
+
+كل بطاقة تحتوي على:
+- "front": سؤال قصير أو مصطلح أساسي.
+- "back": الإجابة أو الشرح الدقيق من الدرس.
+- "hint": تلميح سريع من كلمة أو جملة قصيرة.`;
+
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                cards: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      front: { type: Type.STRING },
+                      back: { type: Type.STRING },
+                      hint: { type: Type.STRING },
+                    },
+                    required: ['front', 'back', 'hint'],
+                  },
+                },
+              },
+              required: ['cards'],
+            },
+          },
+        });
+
+        const parsed = JSON.parse((response.text || '{}').trim()) as {
+          cards?: Array<{ front: string; back: string; hint: string }>;
+        };
+
+        res.json({ cards: parsed.cards || [] });
+      } catch (err) {
+        console.error('Flashcards error:', err);
+        const formatted = formatGeminiError(err);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/study-plan',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const { lessons, quizzes } = req.body as {
+          lessons?: Array<{
+            id: string;
+            title: string;
+            platform?: string;
+            createdAt?: string;
+            summary?: string;
+          }>;
+          quizzes?: Array<{
+            lessonId?: string;
+            score: number;
+            totalQuestions: number;
+            createdAt?: string;
+          }>;
+        };
+
+        const studentLessons = lessons || [];
+        if (studentLessons.length === 0) {
+          res.status(400).json({
+            error:
+              'أضف درساً واحداً على الأقل ليتمكن رفيقي من بناء خطة أسبوعية مخصصة لك.',
+          });
+          return;
+        }
+
+        const lessonsList = studentLessons
+          .map(
+            (l, i) =>
+              `${i + 1}. "${l.title}" (${l.platform || 'درس'}) - أضيف بتاريخ: ${l.createdAt ? new Date(l.createdAt).toLocaleDateString('ar-EG') : 'سابقاً'}`
+          )
+          .join('\n');
+
+        const quizList = (quizzes || [])
+          .map(
+            (q) =>
+              `اختبار: ${q.score}/${q.totalQuestions} بتاريخ ${q.createdAt ? new Date(q.createdAt).toLocaleDateString('ar-EG') : ''}`
+          )
+          .join('\n');
+
+        const prompt = `أنت "رفيقي"، المستشار الدراسي الخاص بهذا الطالب.
+لدى الطالب الدروس التالية (مرتبة من الأحدث للأقدم):
+${lessonsList}
+
+نتائج اختباراته السابقة:
+${quizList || 'لم يجرِ اختبارات بعد.'}
+
+أنشئ خطة مراجعة أسبوعية ذكية من 7 أيام (السبت إلى الجمعة) باللغة العربية، مع التركيز على تذكير الطالب بدروسه القديمة (المتباعدة زمنياً) حتى لا ينساها!
+أعد النتيجة بصيغة JSON تحتوي على:
+- "summaryNote": رسالة تشجيعية من رفيقي تذكر الطالب بأهم الدروس القديمة التي حان وقت مراجعتها.
+- "days": مصفوفة من 7 عناصر (من السبت للجمعة)، كل عنصر يحتوي على:
+  - "day": اسم اليوم (مثلاً: السبت).
+  - "focusLesson": اسم الدرس الذي يراجعه اليوم (مع الإشارة إذا كان درساً قديماً للمراجعة).
+  - "task": المهمة الدراسية المقترحة (مثلاً: تلخيص النقاط، حل اختبار 5 أسئلة، مراجعة البطاقات).
+  - "duration": المدة المقترحة (مثلاً: 25 دقيقة).
+  - "isOldLessonReminder": قيمة منطقية (true إذا كان تذكيراً بدرس قديم).`;
+
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                summaryNote: { type: Type.STRING },
+                days: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      day: { type: Type.STRING },
+                      focusLesson: { type: Type.STRING },
+                      task: { type: Type.STRING },
+                      duration: { type: Type.STRING },
+                      isOldLessonReminder: { type: Type.BOOLEAN },
+                    },
+                    required: [
+                      'day',
+                      'focusLesson',
+                      'task',
+                      'duration',
+                      'isOldLessonReminder',
+                    ],
+                  },
+                },
+              },
+              required: ['summaryNote', 'days'],
+            },
+          },
+        });
+
+        const parsed = JSON.parse((response.text || '{}').trim()) as {
+          summaryNote?: string;
+          days?: Array<{
+            day: string;
+            focusLesson: string;
+            task: string;
+            duration: string;
+            isOldLessonReminder: boolean;
+          }>;
+        };
+
+        res.json({
+          summaryNote: parsed.summaryNote || '',
+          days: parsed.days || [],
+        });
+      } catch (err) {
+        console.error('Study plan error:', err);
+        const formatted = formatGeminiError(err);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/transcribe',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const { base64Audio, mimeType } = req.body as {
+          base64Audio?: string;
+          mimeType?: string;
+        };
+
+        if (!base64Audio) {
+          res.status(400).json({ error: 'لم يتم استلام التسجيل الصوتي.' });
+          return;
+        }
+
+        const response = await ai.models.generateContent({
+          model: 'gemini-3.5-transcribe',
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: mimeType || 'audio/webm',
+                  data: base64Audio,
+                },
+              },
+              {
+                text: 'فرّغ هذا الصوت باللغة العربية بدقة بدون إضافة أي تعليق إضافي.',
+              },
+            ],
+          },
+        });
+
+        res.json({ text: (response.text || '').trim() });
+      } catch (err) {
+        console.error('Transcribe error:', err);
+        const formatted = formatGeminiError(err);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/tts',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const { text } = req.body as { text?: string };
+        if (!text || !text.trim()) {
+          res.status(400).json({ error: 'لا يوجد نص لتحويله لصوت.' });
+          return;
+        }
+
+        const cleanText = text
+          .replace(/[*#_`~]/g, '')
+          .slice(0, 1200)
+          .trim();
+
+        const response = await ttsAi.models.generateContent({
+          model: 'gemini-3.8-flash-lite-tts',
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: cleanText,
+                  speechMetadata: {
+                    style:
+                      'Warm, encouraging Arabic tutor voice, clear pronunciation',
+                  },
+                },
+              ],
+            },
+          ],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: 'Kore' },
+              },
+            },
+          },
+        });
+
+        const base64Audio =
+          response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+
+        if (!base64Audio) {
+          res.status(500).json({ error: 'تعذر توليد الصوت حالياً.' });
+          return;
+        }
+
+        res.json({ audioBase64: base64Audio, mimeType: 'audio/wav' });
+      } catch (err) {
+        console.error('TTS error:', err);
+        const formatted = formatGeminiError(err);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    }
+  );
+
+  return app;
+}

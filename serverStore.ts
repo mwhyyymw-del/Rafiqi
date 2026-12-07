@@ -1,13 +1,31 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const DATA_DIR = path.resolve(__dirname, 'data');
-const STORE_PATH = path.resolve(DATA_DIR, 'rafiqi-store.json');
+const LOCAL_DATA_DIR = path.resolve(__dirname, 'data');
+const TMP_DATA_DIR = path.resolve(os.tmpdir(), 'rafiqi-data');
+
+function resolveWritableStorePath(): string {
+  if (process.env.VERCEL === '1' || process.env.VERCEL_ENV) {
+    return path.resolve(TMP_DATA_DIR, 'rafiqi-store.json');
+  }
+  try {
+    if (!fs.existsSync(LOCAL_DATA_DIR)) {
+      fs.mkdirSync(LOCAL_DATA_DIR, { recursive: true });
+    }
+    fs.accessSync(LOCAL_DATA_DIR, fs.constants.W_OK);
+    return path.resolve(LOCAL_DATA_DIR, 'rafiqi-store.json');
+  } catch {
+    return path.resolve(TMP_DATA_DIR, 'rafiqi-store.json');
+  }
+}
+
+const STORE_PATH = resolveWritableStorePath();
 
 export interface OwnerRecord {
   username: string;
@@ -157,7 +175,7 @@ export interface PlatformStore {
   studentStudyPlans: StoredStudyPlan[];
 }
 
-const DEFAULT_STORE: PlatformStore = {
+export const DEFAULT_STORE: PlatformStore = {
   siteSettings: {
     freeTrialDays: 7,
     updatedAt: new Date().toISOString(),
@@ -176,50 +194,73 @@ const DEFAULT_STORE: PlatformStore = {
   studentStudyPlans: [],
 };
 
+let memoryCache: PlatformStore | null = null;
+
 function ensureStoreDir(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  const dir = path.dirname(STORE_PATH);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
   }
 }
 
+export function normalizeStore(parsed: Partial<PlatformStore>): PlatformStore {
+  return {
+    siteSettings: parsed.siteSettings || structuredClone(DEFAULT_STORE.siteSettings),
+    owner: parsed.owner ?? null,
+    deputies: Array.isArray(parsed.deputies) ? parsed.deputies : [],
+    students: Array.isArray(parsed.students) ? parsed.students : [],
+    subscriptionRequests: Array.isArray(parsed.subscriptionRequests)
+      ? parsed.subscriptionRequests
+      : [],
+    notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+    studentProfiles: parsed.studentProfiles || {},
+    studentBots: parsed.studentBots || {},
+    studentLessons: Array.isArray(parsed.studentLessons) ? parsed.studentLessons : [],
+    studentFiles: Array.isArray(parsed.studentFiles) ? parsed.studentFiles : [],
+    studentChats: Array.isArray(parsed.studentChats) ? parsed.studentChats : [],
+    studentQuizzes: Array.isArray(parsed.studentQuizzes) ? parsed.studentQuizzes : [],
+    studentStudyPlans: Array.isArray(parsed.studentStudyPlans)
+      ? parsed.studentStudyPlans
+      : [],
+  };
+}
+
 export function loadStore(): PlatformStore {
+  if (memoryCache) {
+    return memoryCache;
+  }
   try {
     ensureStoreDir();
     if (!fs.existsSync(STORE_PATH)) {
-      fs.writeFileSync(STORE_PATH, JSON.stringify(DEFAULT_STORE, null, 2), 'utf8');
-      return structuredClone(DEFAULT_STORE);
+      const fresh = structuredClone(DEFAULT_STORE);
+      fs.writeFileSync(STORE_PATH, JSON.stringify(fresh, null, 2), 'utf8');
+      memoryCache = fresh;
+      return memoryCache;
     }
     const raw = fs.readFileSync(STORE_PATH, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<PlatformStore>;
-    return {
-      siteSettings: parsed.siteSettings || structuredClone(DEFAULT_STORE.siteSettings),
-      owner: parsed.owner ?? null,
-      deputies: Array.isArray(parsed.deputies) ? parsed.deputies : [],
-      students: Array.isArray(parsed.students) ? parsed.students : [],
-      subscriptionRequests: Array.isArray(parsed.subscriptionRequests)
-        ? parsed.subscriptionRequests
-        : [],
-      notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
-      studentProfiles: parsed.studentProfiles || {},
-      studentBots: parsed.studentBots || {},
-      studentLessons: Array.isArray(parsed.studentLessons) ? parsed.studentLessons : [],
-      studentFiles: Array.isArray(parsed.studentFiles) ? parsed.studentFiles : [],
-      studentChats: Array.isArray(parsed.studentChats) ? parsed.studentChats : [],
-      studentQuizzes: Array.isArray(parsed.studentQuizzes) ? parsed.studentQuizzes : [],
-      studentStudyPlans: Array.isArray(parsed.studentStudyPlans)
-        ? parsed.studentStudyPlans
-        : [],
-    };
+    memoryCache = normalizeStore(JSON.parse(raw) as Partial<PlatformStore>);
+    return memoryCache;
   } catch {
-    return structuredClone(DEFAULT_STORE);
+    memoryCache = structuredClone(DEFAULT_STORE);
+    return memoryCache;
   }
 }
 
 export function saveStore(store: PlatformStore): void {
-  ensureStoreDir();
-  const tmpPath = `${STORE_PATH}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf8');
-  fs.renameSync(tmpPath, STORE_PATH);
+  memoryCache = store;
+  try {
+    ensureStoreDir();
+    const tmpPath = `${STORE_PATH}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf8');
+    fs.renameSync(tmpPath, STORE_PATH);
+  } catch (err) {
+    console.warn('File store write skipped, keeping in-memory/cloud state:', err);
+  }
+}
+
+export function setMemoryStore(store: PlatformStore): void {
+  memoryCache = store;
+  saveStore(store);
 }
 
 export function hashPassword(password: string): string {
@@ -239,8 +280,22 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   return crypto.timingSafeEqual(keyBuf, derivedBuf);
 }
 
-const SESSION_SECRET =
-  process.env.OWNER_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+function getSessionSecret(): string {
+  if (process.env.OWNER_SESSION_SECRET) {
+    return process.env.OWNER_SESSION_SECRET;
+  }
+  const serverEntropy =
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.GEMINI_API_KEY;
+  if (serverEntropy) {
+    return crypto
+      .createHmac('sha256', 'rafiqi-serverless-session-key')
+      .update(serverEntropy)
+      .digest('hex');
+  }
+  return crypto.randomBytes(32).toString('hex');
+}
+
+const SESSION_SECRET = getSessionSecret();
 
 export interface AdminTokenPayload {
   role: 'owner' | 'deputy';
