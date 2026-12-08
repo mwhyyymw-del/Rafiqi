@@ -9,12 +9,18 @@ import {
   Volume2,
   AlertCircle,
   RotateCcw,
+  Check,
 } from 'lucide-react';
 import {
   AI_BUSY_MESSAGE,
   apiFetchStudentLessons,
   generateLessonPodcast,
 } from '../services/apiService';
+import { useActionFeedback } from '../hooks/useActionFeedback';
+import {
+  formatLessonDropdownLabel,
+  getRealLessonTitle,
+} from '../utils/lessonDisplay';
 import type { Lesson, PodcastData, StudentFile } from '../types';
 
 interface PodcastPageProps {
@@ -115,6 +121,8 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
   const fallbackTurnRef = useRef(0);
   const isPlayingFallbackRef = useRef(false);
 
+  const { getState, classForState, runAction } = useActionFeedback(1600);
+
   useEffect(() => {
     return () => {
       if (audioUrl) {
@@ -145,7 +153,7 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
     return msg;
   };
 
-  const handleGenerate = async () => {
+  const handleGenerate = async (btnKey = 'generate-podcast') => {
     if (!activeLesson || loading) return;
     if ('speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -157,48 +165,59 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
     setLoading(true);
     setErrorMsg('');
 
-    try {
-      const data = await generateLessonPodcast({
-        lesson: activeLesson,
-        relatedFiles,
-      });
-      if (audioUrl) {
-        URL.revokeObjectURL(audioUrl);
+    const normalizedLesson: Lesson = {
+      ...activeLesson,
+      title: getRealLessonTitle(activeLesson, files),
+    };
+
+    await runAction(
+      btnKey,
+      async () => {
+        const data = await generateLessonPodcast({
+          lesson: normalizedLesson,
+          relatedFiles,
+        });
+        if (audioUrl) {
+          URL.revokeObjectURL(audioUrl);
+        }
+        if (data.audioBase64) {
+          const url = base64ToBlobUrl(
+            data.audioBase64,
+            data.mimeType || 'audio/wav'
+          );
+          setAudioUrl(url);
+        } else {
+          setAudioUrl(null);
+        }
+        setPodcast(data);
+        setDuration(data.estimatedDurationSec || 60);
+        return data;
+      },
+      (err) => {
+        setErrorMsg(formatFriendlyError(err));
       }
-      if (data.audioBase64) {
-        const url = base64ToBlobUrl(
-          data.audioBase64,
-          data.mimeType || 'audio/wav'
-        );
-        setAudioUrl(url);
-      } else {
-        setAudioUrl(null);
-      }
-      setPodcast(data);
-      setDuration(data.estimatedDurationSec || 60);
-    } catch (err) {
-      setErrorMsg(formatFriendlyError(err));
-    } finally {
-      setLoading(false);
-    }
+    );
+
+    setLoading(false);
   };
 
   useEffect(() => {
     if (autoGenerate && activeLesson && !loading && !loadingLessons) {
       onAutoGenerateConsumed?.();
-      void handleGenerate();
+      void handleGenerate('generate-podcast');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoGenerate, activeLesson?.id, loadingLessons]);
 
-  // Configure Media Session API for background / lock-screen controls
   useEffect(() => {
     if (!podcast || !('mediaSession' in navigator)) return;
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: podcast.title,
         artist: 'بودكاست رفيقي التعليمي',
-        album: activeLesson?.title || 'دروس رفيقي',
+        album: activeLesson
+          ? getRealLessonTitle(activeLesson, files)
+          : 'دروس رفيقي',
       });
       navigator.mediaSession.setActionHandler('play', () => {
         if (audioRef.current) {
@@ -229,7 +248,7 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
     } catch {
       // Ignore if MediaSession unsupported in browser context
     }
-  }, [podcast, activeLesson?.title, duration]);
+  }, [podcast, activeLesson, files, duration]);
 
   const speakTurnFallback = (startIdx: number) => {
     if (!podcast || !('speechSynthesis' in window)) return;
@@ -284,7 +303,6 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
       return;
     }
 
-    // Fallback Web Speech dialogue playback
     if (!('speechSynthesis' in window)) {
       setErrorMsg('المتصفح لا يدعم تشغيل الصوت.');
       return;
@@ -323,18 +341,21 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
     }
   };
 
+  const genState = getState('generate-podcast');
+  const retryState = getState('retry-podcast');
+
   return (
     <div className="space-y-6 pb-24 md:pb-10">
       <section className="rafiqi-card p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-start gap-4">
-          <div className="w-14 h-14 rounded-2xl bg-[#7C3AED] text-white flex items-center justify-center shrink-0 shadow-sm">
-            <Headphones className="w-7 h-7 text-[#FFC107]" />
+          <div className="rafiqi-icon-box bg-[#8B3DFF] text-white">
+            <Headphones className="w-6 h-6 text-[#FFC400]" />
           </div>
           <div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0F1B4C]">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#1A1B4A]">
               حوّل درسك لبودكاست
             </h1>
-            <p className="text-base text-[#0F1B4C]/75 mt-1">
+            <p className="text-base text-[#1A1B4A]/75 mt-1">
               حوار صوتي ممتع بين معلم يسأل وطالب يجيب، يعمل حتى عند قفل الشاشة.
             </p>
           </div>
@@ -355,47 +376,65 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
                 setIsPlaying(false);
               }}
               aria-label="اختر الدرس للبودكاست"
-              className="min-h-[48px] px-4 rounded-xl border border-[#0F1B4C]/15 bg-[#E6F2FA]/60 font-bold text-[#0F1B4C] focus:outline-none focus:border-[#7C3AED]"
+              className="min-h-[48px] px-4 rounded-xl border border-[#DCE8FF] bg-[#DCE8FF]/40 font-bold text-[#1A1B4A] focus:outline-none focus:border-[#8B3DFF]"
             >
               <option value="">-- اختر درساً من دروسك --</option>
               {dbLessons.map((l) => (
                 <option key={l.id} value={l.id}>
-                  {l.title}
+                  {formatLessonDropdownLabel(l, files)}
                 </option>
               ))}
             </select>
             <button
               type="button"
-              onClick={handleGenerate}
+              onClick={() => void handleGenerate('generate-podcast')}
               disabled={loading || loadingLessons || !activeLesson}
-              className="min-h-[48px] px-5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className={`min-h-[48px] px-5 rounded-xl rafiqi-btn-violet font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${classForState(
+                genState
+              )}`}
             >
-              {loading ? (
-                <Loader2 className="w-5 h-5 animate-spin" />
+              {genState === 'loading' || loading ? (
+                <>
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                  <span>جارٍ...</span>
+                </>
+              ) : genState === 'success' ? (
+                <>
+                  <Check className="w-5 h-5" />
+                  <span>تم ✓</span>
+                </>
               ) : (
-                <Sparkles className="w-5 h-5 text-[#FFC107]" />
+                <>
+                  <Sparkles className="w-5 h-5 text-[#FFC400]" />
+                  <span>{podcast ? 'إعادة التوليد' : 'استمع كبودكاست'}</span>
+                </>
               )}
-              <span>{podcast ? 'إعادة التوليد' : 'استمع كبودكاست'}</span>
             </button>
           </div>
         )}
       </section>
 
       {errorMsg && (
-        <div className="p-4 sm:p-5 rounded-2xl bg-red-50 border border-red-200 text-red-900 font-bold text-sm sm:text-base flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="p-4 sm:p-5 rounded-2xl bg-[#8B3DFF]/10 border border-[#8B3DFF]/30 text-[#1A1B4A] font-bold text-sm sm:text-base flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <AlertCircle className="w-5 h-5 shrink-0 text-red-600" />
+            <AlertCircle className="w-5 h-5 shrink-0 text-[#8B3DFF]" />
             <span>{errorMsg}</span>
           </div>
           {activeLesson && (
             <button
               type="button"
-              onClick={handleGenerate}
+              onClick={() => void handleGenerate('retry-podcast')}
               disabled={loading}
-              className="min-h-[44px] px-5 rounded-xl bg-[#0F1B4C] hover:bg-[#1E2BD6] text-white font-extrabold text-sm flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-50"
+              className={`min-h-[44px] px-5 rounded-xl rafiqi-btn-navy font-extrabold text-sm flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-50 ${classForState(
+                retryState
+              )}`}
             >
-              <RotateCcw className="w-4 h-4" />
-              <span>حاول مرة ثانية</span>
+              {retryState === 'loading' ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <RotateCcw className="w-4 h-4" />
+              )}
+              <span>{retryState === 'loading' ? 'جارٍ...' : 'حاول مرة ثانية'}</span>
             </button>
           )}
         </div>
@@ -403,18 +442,18 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
 
       {loadingLessons && dbLessons.length === 0 ? (
         <section className="rafiqi-card p-12 text-center space-y-3">
-          <Loader2 className="w-10 h-10 text-[#7C3AED] animate-spin mx-auto" />
-          <p className="text-lg font-extrabold text-[#0F1B4C]">
+          <Loader2 className="w-10 h-10 text-[#8B3DFF] animate-spin mx-auto" />
+          <p className="text-lg font-extrabold text-[#1A1B4A]">
             جاري جلب دروسك المحفوظة...
           </p>
         </section>
       ) : dbLessons.length === 0 ? (
         <section className="rafiqi-card p-10 text-center space-y-4">
-          <BookOpen className="w-12 h-12 text-[#7C3AED] mx-auto" />
-          <h2 className="text-xl font-extrabold text-[#0F1B4C]">
-            ارفع درس أولاً من صفحة دروسي
+          <BookOpen className="w-12 h-12 text-[#8B3DFF] mx-auto" />
+          <h2 className="text-xl font-extrabold text-[#1A1B4A]">
+            ارفع درس أولاً من صفحة إدارة دروسي
           </h2>
-          <p className="text-base text-[#0F1B4C]/70 max-w-md mx-auto">
+          <p className="text-base text-[#1A1B4A]/70 max-w-md mx-auto">
             لا توجد دروس محفوظة في حسابك حالياً. ارفع درساً أولاً لتتمكن من تحويله لبودكاست صوتي.
           </p>
           <button
@@ -422,20 +461,19 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
             onClick={() => (onGoToLessons ? onGoToLessons() : onOpenAddLesson())}
             className="min-h-[48px] px-6 rounded-2xl rafiqi-btn-gold font-extrabold cursor-pointer"
           >
-            الذهاب إلى صفحة رفع الدروس
+            الذهاب إلى إدارة دروسي
           </button>
         </section>
       ) : loading ? (
         <section className="rafiqi-card p-12 text-center space-y-3">
-          <Loader2 className="w-10 h-10 text-[#7C3AED] animate-spin mx-auto" />
-          <p className="text-lg font-extrabold text-[#0F1B4C]">
-            يتم الآن إعداد حلقة البودكاست الصوتية للدرس...
+          <Loader2 className="w-10 h-10 text-[#8B3DFF] animate-spin mx-auto" />
+          <p className="text-lg font-extrabold text-[#1A1B4A]">
+            يتم الآن إعداد حلقة البودكاست لدرس «{activeLesson ? getRealLessonTitle(activeLesson, files) : ''}»...
           </p>
         </section>
       ) : podcast ? (
         <div className="space-y-6">
-          {/* Audio Player Card */}
-          <section className="rafiqi-card p-6 sm:p-8 bg-gradient-to-br from-[#0F1B4C] to-[#1E2BD6] text-white space-y-6">
+          <section className="rafiqi-card p-6 sm:p-8 bg-[#1E2AD3] text-white space-y-6">
             {audioUrl && (
               <audio
                 ref={audioRef}
@@ -465,7 +503,7 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
-                <span className="inline-block text-xs font-extrabold px-3 py-1 rounded-lg bg-white/15 text-[#FFC107] mb-2">
+                <span className="inline-block text-xs font-extrabold px-3 py-1 rounded-lg bg-white/15 text-[#FFC400] mb-2">
                   بودكاست الدرس · يدعم التشغيل في الخلفية وقفل الشاشة
                 </span>
                 <h2 className="text-2xl font-extrabold">{podcast.title}</h2>
@@ -484,7 +522,7 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
                   type="button"
                   onClick={togglePlayPause}
                   aria-label={isPlaying ? 'إيقاف البودكاست' : 'تشغيل البودكاست'}
-                  className="min-w-[60px] min-h-[60px] rounded-2xl bg-[#FFC107] hover:bg-[#F5B500] text-[#0F1B4C] font-extrabold flex items-center justify-center gap-2 px-5 shadow-lg cursor-pointer"
+                  className="min-w-[60px] min-h-[60px] rounded-2xl rafiqi-btn-gold font-extrabold flex items-center justify-center gap-2 px-5 shadow-lg cursor-pointer"
                 >
                   {isPlaying ? (
                     <>
@@ -501,7 +539,6 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
               </div>
             </div>
 
-            {/* Progress Bar */}
             <div className="space-y-2">
               <input
                 type="range"
@@ -510,7 +547,7 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
                 value={Math.min(Math.round(duration), Math.round(currentTime))}
                 onChange={(e) => handleSeek(Number(e.target.value))}
                 aria-label="شريط التقدم الصوتي"
-                className="w-full accent-[#FFC107] cursor-pointer"
+                className="w-full accent-[#FFC400] cursor-pointer"
               />
               <div className="flex items-center justify-between text-xs font-bold text-white/80 tabular-nums">
                 <span>{formatSec(currentTime)}</span>
@@ -519,11 +556,10 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
             </div>
           </section>
 
-          {/* Transcript Card */}
           <section className="rafiqi-card p-6 sm:p-8 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-xl font-extrabold text-[#0F1B4C] flex items-center gap-2">
-                <Volume2 className="w-5 h-5 text-[#7C3AED]" />
+              <h3 className="text-xl font-extrabold text-[#1A1B4A] flex items-center gap-2">
+                <Volume2 className="w-5 h-5 text-[#8B3DFF]" />
                 <span>نص الحوار (المعلم والطالب)</span>
               </h3>
             </div>
@@ -537,20 +573,20 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
                     key={`${idx}-${turn.speaker}`}
                     className={`p-4 rounded-2xl transition-colors ${
                       isActive
-                        ? 'bg-[#FFC107]/25 border border-[#FFC107]'
+                        ? 'bg-[#FFC400]/25 border border-[#FFC400]'
                         : isTeacher
-                        ? 'bg-[#E6F2FA]/70'
-                        : 'bg-slate-50 border border-slate-100'
+                        ? 'bg-[#DCE8FF]/65'
+                        : 'bg-[#DCE8FF]/25 border border-[#DCE8FF]'
                     }`}
                   >
                     <p
                       className={`text-xs font-extrabold mb-1 ${
-                        isTeacher ? 'text-[#1E2BD6]' : 'text-[#7C3AED]'
+                        isTeacher ? 'text-[#1E2AD3]' : 'text-[#8B3DFF]'
                       }`}
                     >
                       {turn.speaker}
                     </p>
-                    <p className="text-base text-[#0F1B4C] leading-relaxed">
+                    <p className="text-base text-[#1A1B4A] leading-relaxed">
                       {turn.text}
                     </p>
                   </div>
@@ -561,8 +597,10 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
         </div>
       ) : (
         <section className="rafiqi-card p-8 text-center space-y-3">
-          <p className="text-lg font-bold text-[#0F1B4C]">
-            اختر الدرس واضغط «استمع كبودكاست» لتحويله إلى حوار صوتي بين معلم وطالب.
+          <p className="text-lg font-bold text-[#1A1B4A]">
+            {activeLesson
+              ? `الدرس المختار: ${formatLessonDropdownLabel(activeLesson, files)} — اضغط «استمع كبودكاست» للبدء.`
+              : 'اختر الدرس واضغط «استمع كبودكاست» لتحويله إلى حوار صوتي بين معلم وطالب.'}
           </p>
         </section>
       )}

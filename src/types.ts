@@ -10,14 +10,20 @@ export type PageId =
   | 'oral-exam'
   | 'mind-map'
   | 'challenge'
-  | 'memory';
+  | 'memory'
+  | 'hero-journey'
+  | 'study-alarm'
+  | 'teacher-exam'
+  | 'walking-mode'
+  | 'family';
 
 export type AppView =
   | 'landing'
   | 'student-auth'
   | 'owner-auth'
   | 'student-app'
-  | 'owner-dashboard';
+  | 'owner-dashboard'
+  | 'parent-portal';
 
 export interface StudentProfile {
   id: string;
@@ -40,6 +46,7 @@ export interface Lesson {
   id: string;
   userId: string;
   title: string;
+  subject?: string;
   videoUrl: string;
   platform: string;
   author?: string;
@@ -253,6 +260,8 @@ export interface ChallengeRoom {
 
 export interface MemoryWeakSubject {
   subject: string;
+  lessonId?: string;
+  lessonTitle?: string;
   accuracyPercent: number;
   mistakesCount: number;
   attemptsCount: number;
@@ -261,6 +270,7 @@ export interface MemoryWeakSubject {
 export interface MemoryMistakeLesson {
   lessonId: string;
   lessonTitle: string;
+  subject?: string;
   mistakesCount: number;
   attemptsCount: number;
   lastScoreLabel: string;
@@ -290,3 +300,124 @@ export interface QuickReviewData {
   encouragement: string;
 }
 
+// --- New 5 Features ---
+
+export type HeroCharacterId = 'warrior' | 'wizard' | 'scientist';
+
+export interface HeroCrown {
+  subject: string;
+  title: string;
+  earnedAt: string;
+}
+
+export interface HeroCity {
+  lessonId: string;
+  title: string;
+  subject: string;
+  unlocked: boolean;
+  correctCount: number;
+  underAttack: boolean;
+  lastDefendedAt: string | null;
+}
+
+export interface HeroSubjectProgress {
+  subject: string;
+  lessonCount: number;
+  defendedCount: number;
+  crownEarned: boolean;
+  bossUnlocked: boolean;
+}
+
+export interface HeroJourneyState {
+  character: HeroCharacterId | null;
+  gold: number;
+  power: number;
+  crowns: HeroCrown[];
+  cities: HeroCity[];
+  subjects: HeroSubjectProgress[];
+}
+
+export interface StudyAlarmSession {
+  id: string;
+  lessonId?: string | null;
+  lessonTitle: string;
+  minutes: number;
+  at: string;
+}
+
+export interface StudyAlarmState {
+  enabled: boolean;
+  timeHHMM: string;
+  lessonId: string | null;
+  lessonTitle: string;
+  startedTodayAt?: string | null;
+  todayDate: string;
+  todayMinutes: number;
+  weeklyMinutesByDay: Record<string, number>;
+  sessions: StudyAlarmSession[];
+}
+
+export interface TeacherExamPredictedQuestion {
+  question: string;
+  hint: string;
+  modelAnswer: string;
+}
+
+export interface TeacherExamRecord {
+  id: string;
+  subject: string;
+  styleSummary: string;
+  questions: QuizQuestion[];
+  predictedQuestions: TeacherExamPredictedQuestion[];
+  createdAt: string;
+}
+
+export interface WalkingStudyStep {
+  id: string;
+  title: string;
+  spokenText: string;
+  quickQuestion: string;
+  expectedAnswer: string;
+  simpleVoiceExplanation: string;
+}
+
+export interface ParentEncouragement {
+  id: string;
+  parentName: string;
+  message: string;
+  audioBase64?: string | null;
+  mimeType?: string | null;
+  createdAt: string;
+}
+
+export interface FamilyInviteData {
+  code: string;
+  studentName: string;
+  encouragements: ParentEncouragement[];
+}
+
+export interface ParentPortalReport {
+  code: string;
+  studentName: string;
+  todayMinutes: number;
+  weeklyTotalMinutes: number;
+  weeklyDays: Array<{ date: string; dayLabel: string; minutes: number }>;
+  quizzes: Array<{
+    lessonTitle: string;
+    score: number;
+    totalQuestions: number;
+    createdAt: string;
+  }>;
+  excellenceAlerts: string[];
+  crowns: HeroCrown[];
+  gold: number;
+  power: number;
+  encouragements: ParentEncouragement[];
+  fridaySummary: {
+    headline: string;
+    lessonsStudiedCount: number;
+    averageScorePercent: number;
+    totalMinutes: number;
+    badgeText: string;
+  };
+}

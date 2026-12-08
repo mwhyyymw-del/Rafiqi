@@ -1,5 +1,6 @@
 import {
   apiCreateLesson,
+  apiUpdateLesson,
   apiDeleteLesson,
   apiFetchChats,
   apiSaveChat,
@@ -15,6 +16,7 @@ import type {
   QuizQuestion,
   QuizRecord,
   StudentFile,
+  StudentMemoryData,
   StudyPlanDay,
   StudyPlanRecord,
 } from '../types';
@@ -37,6 +39,7 @@ export async function createLesson(
   _userId: string,
   input: {
     title: string;
+    subject: string;
     videoUrl: string;
     platform: string;
     author?: string;
@@ -49,11 +52,22 @@ export async function createLesson(
   return lesson;
 }
 
+export async function updateLesson(
+  _userId: string,
+  lessonId: string,
+  input: {
+    title: string;
+    subject: string;
+  }
+): Promise<{ lesson: Lesson; memory: StudentMemoryData }> {
+  return apiUpdateLesson(lessonId, input);
+}
+
 export async function deleteLesson(
   _userId: string,
   lessonId: string
-): Promise<void> {
-  await apiDeleteLesson(lessonId);
+): Promise<{ ok: boolean; memory?: StudentMemoryData }> {
+  return apiDeleteLesson(lessonId);
 }
 
 export async function saveStudentFile(

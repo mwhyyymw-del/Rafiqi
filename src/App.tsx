@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Loader2, Ban, MessageCircle } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Loader2, Ban, MessageCircle, BellRing, Play } from 'lucide-react';
 import {
   RAFIQI_LOGO_URL,
   WHATSAPP_URL,
@@ -7,7 +7,9 @@ import {
 import {
   fetchSiteSettings,
   fetchStudentBootstrap,
+  fetchStudyAlarmState,
   setStudentAuthToken,
+  startStudyAlarmSession,
   type StudentAuthResponse,
 } from './services/apiService';
 import {
@@ -28,6 +30,7 @@ import type {
   StudentMemoryData,
   StudentNotification,
   StudentProfile,
+  StudyAlarmState,
   StudyPlanRecord,
 } from './types';
 import { LandingPage } from './components/LandingPage';
@@ -47,10 +50,33 @@ import { OralExamPage } from './components/OralExamPage';
 import { MindMapPage } from './components/MindMapPage';
 import { ChallengePage } from './components/ChallengePage';
 import { MemoryPage } from './components/MemoryPage';
+import { HeroJourneyPage } from './components/HeroJourneyPage';
+import {
+  StudyAlarmPage,
+  playRafiqiAlarmChime,
+} from './components/StudyAlarmPage';
+import { TeacherExamPage } from './components/TeacherExamPage';
+import { WalkingModePage } from './components/WalkingModePage';
+import { FamilyPage } from './components/FamilyPage';
+import { ParentPortalPage } from './components/ParentPortalPage';
 import { AddLessonModal } from './components/AddLessonModal';
 import { UploadFileModal } from './components/UploadFileModal';
 
+function getInitialParentCode(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('parent');
+    return code ? code.trim().toUpperCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
+  const [parentCode, setParentCode] = useState<string | null>(() =>
+    getInitialParentCode()
+  );
+
   const [initialSession] = useState(() => {
     const saved = readAuthSession();
     if (saved?.role === 'student' && saved.token) {
@@ -71,6 +97,9 @@ export default function App() {
       : null;
 
   const [view, setView] = useState<AppView>(() => {
+    if (getInitialParentCode()) {
+      return 'parent-portal';
+    }
     if (initialSession?.role === 'student' && initialSession.token) {
       return 'student-app';
     }
@@ -110,6 +139,16 @@ export default function App() {
   const [studentMemory, setStudentMemory] = useState<StudentMemoryData | null>(
     null
   );
+  const [studyAlarm, setStudyAlarm] = useState<StudyAlarmState | null>(null);
+  const [alarmCallBanner, setAlarmCallBanner] = useState<{
+    lessonTitle: string;
+    isSecondReminder: boolean;
+  } | null>(null);
+
+  const firstRingAtRef = useRef<number | null>(null);
+  const firstRingDateRef = useRef<string>('');
+  const secondRingFiredRef = useRef<boolean>(false);
+
   const [quickReviewLessonId, setQuickReviewLessonId] = useState<string | null>(
     null
   );
@@ -163,6 +202,11 @@ export default function App() {
           bot: boot.bot,
         });
       }
+      fetchStudyAlarmState()
+        .then((res) => setStudyAlarm(res.alarm))
+        .catch(() => {
+          // Non-blocking
+        });
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'تعذر تحميل بيانات الطالب.';
@@ -181,6 +225,61 @@ export default function App() {
     }
   }, [initialSession, loadStudentBootstrapData]);
 
+  // Background Study Alarm Checker (1st ring on schedule + 2nd ring after 5 mins if not started)
+  useEffect(() => {
+    if (view !== 'student-app' || !studyAlarm || !studyAlarm.enabled) return;
+
+    const checkAlarm = () => {
+      const now = new Date();
+      const todayIso = now.toISOString().slice(0, 10);
+      const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(
+        now.getMinutes()
+      ).padStart(2, '0')}`;
+
+      if (
+        studyAlarm.timeHHMM === hhmm &&
+        firstRingDateRef.current !== todayIso &&
+        !studyAlarm.startedTodayAt
+      ) {
+        firstRingDateRef.current = todayIso;
+        firstRingAtRef.current = Date.now();
+        secondRingFiredRef.current = false;
+        setAlarmCallBanner({
+          lessonTitle: studyAlarm.lessonTitle,
+          isSecondReminder: false,
+        });
+        playRafiqiAlarmChime(studyAlarm.lessonTitle, false);
+        if ('Notification' in window && Notification.permission === 'granted') {
+          try {
+            new Notification('رفيقي يتصل فيك!', {
+              body: `يلا قوم، اليوم عندنا درس ${studyAlarm.lessonTitle}`,
+            });
+          } catch {
+            // Ignore notification errors
+          }
+        }
+      }
+
+      if (
+        firstRingAtRef.current &&
+        !secondRingFiredRef.current &&
+        !studyAlarm.startedTodayAt &&
+        Date.now() - firstRingAtRef.current >= 5 * 60 * 1000
+      ) {
+        secondRingFiredRef.current = true;
+        setAlarmCallBanner({
+          lessonTitle: studyAlarm.lessonTitle,
+          isSecondReminder: true,
+        });
+        playRafiqiAlarmChime(studyAlarm.lessonTitle, true);
+      }
+    };
+
+    checkAlarm();
+    const timer = window.setInterval(checkAlarm, 20000);
+    return () => window.clearInterval(timer);
+  }, [view, studyAlarm]);
+
   const clearStudentState = useCallback(() => {
     setStudentAuthToken(null);
     setStudentToken(null);
@@ -193,6 +292,8 @@ export default function App() {
     setStudentMeta(null);
     setStudentNotifications([]);
     setStudentMemory(null);
+    setStudyAlarm(null);
+    setAlarmCallBanner(null);
     setQuickReviewLessonId(null);
     setPodcastAutoGen(false);
     setMindMapAutoGen(false);
@@ -275,6 +376,30 @@ export default function App() {
     },
     []
   );
+
+  // 0. Standalone Parent Portal (?parent=CODE — no student login required)
+  if (view === 'parent-portal' && parentCode) {
+    return (
+      <ParentPortalPage
+        code={parentCode}
+        onExitPortal={() => {
+          setParentCode(null);
+          try {
+            window.history.replaceState({}, '', window.location.pathname);
+          } catch {
+            // Ignore history error
+          }
+          if (studentToken) {
+            setView('student-app');
+          } else if (ownerToken) {
+            setView('owner-dashboard');
+          } else {
+            setView('landing');
+          }
+        }}
+      />
+    );
+  }
 
   // 1. Landing Page (Default entry when no saved session)
   if (view === 'landing') {
@@ -369,13 +494,13 @@ export default function App() {
     return (
       <div className="min-h-screen flex items-center justify-center p-4">
         <div className="max-w-md w-full rafiqi-card p-8 text-center space-y-4">
-          <div className="w-16 h-16 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center mx-auto">
+          <div className="rafiqi-icon-box w-16 h-16 bg-[#FFC400] text-[#1A1B4A] mx-auto">
             <Ban className="w-8 h-8" />
           </div>
-          <h1 className="text-2xl font-extrabold text-[#0F1B4C]">
+          <h1 className="text-2xl font-extrabold text-[#1A1B4A]">
             الحساب موقوف مؤقتاً
           </h1>
-          <p className="text-base text-[#0F1B4C]/80 leading-relaxed">
+          <p className="text-base text-[#1A1B4A]/80 leading-relaxed">
             {suspendedError}
           </p>
           <div className="flex flex-col gap-3 pt-2">
@@ -383,7 +508,7 @@ export default function App() {
               href={WHATSAPP_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="min-h-[52px] rounded-2xl bg-[#25D366] text-white font-extrabold flex items-center justify-center gap-2"
+              className="min-h-[52px] rounded-2xl rafiqi-btn-gold font-extrabold flex items-center justify-center gap-2"
             >
               <MessageCircle className="w-5 h-5" />
               <span>تواصل عبر واتساب</span>
@@ -391,7 +516,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleStudentSignOut}
-              className="min-h-[48px] rounded-2xl bg-slate-100 text-[#0F1B4C] font-bold cursor-pointer"
+              className="min-h-[48px] rounded-2xl bg-[#DCE8FF] text-[#1A1B4A] font-bold cursor-pointer"
             >
               تسجيل خروج
             </button>
@@ -411,8 +536,8 @@ export default function App() {
           referrerPolicy="no-referrer"
           className="w-20 h-20 rounded-3xl object-cover bg-white shadow-md"
         />
-        <div className="flex items-center gap-2 text-[#0F1B4C] font-bold text-lg">
-          <Loader2 className="w-5 h-5 animate-spin text-[#1E2BD6]" />
+        <div className="flex items-center gap-2 text-[#1A1B4A] font-bold text-lg">
+          <Loader2 className="w-5 h-5 animate-spin text-[#1E2AD3]" />
           <span>جاري تحميل دروسك وبياناتك الخاصة...</span>
         </div>
       </div>
@@ -430,12 +555,54 @@ export default function App() {
       />
 
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-6">
+        {alarmCallBanner && (
+          <div className="mb-5 rafiqi-card p-5 bg-[#FFC400] text-[#1A1B4A] flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-2 border-[#1A1B4A]">
+            <div className="flex items-center gap-3">
+              <div className="rafiqi-icon-box bg-[#1A1B4A] text-[#FFC400]">
+                <BellRing className="w-6 h-6" />
+              </div>
+              <div>
+                <p className="font-extrabold text-base sm:text-lg">
+                  {alarmCallBanner.isSecondReminder
+                    ? `تذكير ثاني من رفيقي! مر 5 دقائق: يلا قوم، اليوم عندنا درس «${alarmCallBanner.lessonTitle}»`
+                    : `رفيقي يتصل فيك! يلا قوم، اليوم عندنا درس «${alarmCallBanner.lessonTitle}»`}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setAlarmCallBanner(null);
+                  void startStudyAlarmSession({
+                    lessonId: studyAlarm?.lessonId || null,
+                  })
+                    .then((res) => setStudyAlarm(res.alarm))
+                    .catch(() => {});
+                  handleNavigate('study-alarm');
+                }}
+                className="min-h-[44px] px-5 rounded-2xl rafiqi-btn-primary font-extrabold text-sm flex items-center gap-2 cursor-pointer"
+              >
+                <Play className="w-4 h-4 text-[#FFC400] fill-current" />
+                <span>ابدأ المذاكرة الآن</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setAlarmCallBanner(null)}
+                className="min-h-[44px] px-4 rounded-2xl bg-white text-[#1A1B4A] font-bold text-sm cursor-pointer"
+              >
+                إغلاق
+              </button>
+            </div>
+          </div>
+        )}
+
         {currentPage !== 'home' && (
           <div className="mb-4">
             <button
               type="button"
               onClick={() => handleNavigate('home')}
-              className="min-h-[44px] px-5 rounded-xl bg-white hover:bg-[#E6F2FA] text-[#0F1B4C] border border-[#0F1B4C]/15 font-extrabold text-sm sm:text-base inline-flex items-center gap-2 shadow-sm transition-colors cursor-pointer"
+              className="min-h-[44px] px-5 rounded-2xl bg-white hover:bg-[#DCE8FF] text-[#1A1B4A] border border-[#1A1B4A]/15 font-extrabold text-sm sm:text-base inline-flex items-center gap-2 shadow-sm transition-colors cursor-pointer"
             >
               <span>← رجوع</span>
             </button>
@@ -475,7 +642,44 @@ export default function App() {
           <LessonsPage
             userId={studentUserId}
             lessons={lessons}
-            onLessonsChanged={setLessons}
+            files={files}
+            onLessonUpdated={(updated, memory) => {
+              setLessons((prev) =>
+                prev.map((l) => (l.id === updated.id ? updated : l))
+              );
+              setQuizzes((prev) =>
+                prev.map((q) =>
+                  q.lessonId === updated.id
+                    ? { ...q, lessonTitle: updated.title }
+                    : q
+                )
+              );
+              setStudyAlarm((prev) =>
+                prev && prev.lessonId === updated.id
+                  ? { ...prev, lessonTitle: updated.title }
+                  : prev
+              );
+              if (memory) {
+                setStudentMemory(memory);
+              }
+            }}
+            onLessonDeleted={(deletedId, memory) => {
+              setLessons((prev) => {
+                const next = prev.filter((l) => l.id !== deletedId);
+                setSelectedLessonId((curr) =>
+                  curr === deletedId ? next[0]?.id || null : curr
+                );
+                return next;
+              });
+              setStudyAlarm((prev) =>
+                prev && prev.lessonId === deletedId
+                  ? { ...prev, lessonId: null, lessonTitle: 'درسك المحفوظ' }
+                  : prev
+              );
+              if (memory) {
+                setStudentMemory(memory);
+              }
+            }}
             onNavigate={handleNavigate}
             onOpenAddLesson={() => setShowAddLesson(true)}
           />
@@ -498,6 +702,7 @@ export default function App() {
           <StudyPlanPage
             userId={studentUserId}
             lessons={lessons}
+            files={files}
             quizzes={quizzes}
             plans={plans}
             onPlansChanged={setPlans}
@@ -560,18 +765,50 @@ export default function App() {
             userId={studentUserId}
             studentName={profile.fullName}
             lessons={lessons}
+            files={files}
           />
         )}
 
         {currentPage === 'memory' && (
           <MemoryPage
             lessons={lessons}
+            files={files}
             memory={studentMemory}
             quickReviewLessonId={quickReviewLessonId}
             onQuickReviewConsumed={() => setQuickReviewLessonId(null)}
             onMemoryUpdated={setStudentMemory}
           />
         )}
+
+        {currentPage === 'hero-journey' && (
+          <HeroJourneyPage
+            lessons={lessons}
+            onGoToLessons={() => handleNavigate('lessons')}
+          />
+        )}
+
+        {currentPage === 'study-alarm' && (
+          <StudyAlarmPage
+            lessons={lessons}
+            files={files}
+            onAlarmUpdated={setStudyAlarm}
+            onGoToLessons={() => handleNavigate('lessons')}
+          />
+        )}
+
+        {currentPage === 'teacher-exam' && <TeacherExamPage />}
+
+        {currentPage === 'walking-mode' && (
+          <WalkingModePage
+            lessons={lessons}
+            files={files}
+            selectedLessonId={selectedLessonId}
+            onSelectLesson={setSelectedLessonId}
+            onGoToLessons={() => handleNavigate('lessons')}
+          />
+        )}
+
+        {currentPage === 'family' && <FamilyPage />}
 
         {currentPage === 'settings' && (
           <StudentSettingsPage

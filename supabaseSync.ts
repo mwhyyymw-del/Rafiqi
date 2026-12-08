@@ -510,18 +510,25 @@ export async function hydrateStoreFromSupabase(
 
     if (!lessonsRes.error && Array.isArray(lessonsRes.data)) {
       merged.studentLessons = (lessonsRes.data as RawRow[]).map(
-        (r): StoredLesson => ({
-          id: s(r.id),
-          userId: s(r.user_id),
-          title: s(r.title, 'درس'),
-          videoUrl: s(r.video_url ?? r.url),
-          platform: s(r.platform, 'يوتيوب'),
-          author: s(r.author),
-          summary: s(r.summary),
-          content: s(r.content ?? r.transcript),
-          publishedAt: s(r.published_at ?? r.created_at, new Date().toISOString()),
-          createdAt: s(r.created_at, new Date().toISOString()),
-        })
+        (r): StoredLesson => {
+          const rawAuthor = s(r.author);
+          const subjMatch = rawAuthor.match(/\[\[SUBJ:([^\]]+)\]\]/);
+          const cleanAuthor = rawAuthor.replace(/\s*\[\[SUBJ:[^\]]+\]\]/g, '').trim();
+          const explicitSubject = s(r.subject) || (subjMatch ? subjMatch[1].trim() : '');
+          return {
+            id: s(r.id),
+            userId: s(r.user_id),
+            title: s(r.title),
+            subject: explicitSubject,
+            videoUrl: s(r.video_url ?? r.url),
+            platform: s(r.platform, 'يوتيوب'),
+            author: cleanAuthor,
+            summary: s(r.summary),
+            content: s(r.content ?? r.transcript),
+            publishedAt: s(r.published_at ?? r.created_at, new Date().toISOString()),
+            createdAt: s(r.created_at, new Date().toISOString()),
+          };
+        }
       );
     } else {
       merged.studentLessons = local.studentLessons;
@@ -1016,13 +1023,20 @@ export async function syncLesson(lesson: StoredLesson): Promise<void> {
     }
     return;
   }
+  const cleanAuthor = (lesson.author || '').replace(/\s*\[\[SUBJ:[^\]]+\]\]/g, '').trim();
+  const cleanSubject = (lesson.subject || '').trim();
+  const packedAuthor = cleanSubject
+    ? `${cleanAuthor ? `${cleanAuthor} ` : ''}[[SUBJ:${cleanSubject}]]`
+    : cleanAuthor;
+
   await adaptiveUpsert(client, 'lessons', {
     id: lesson.id,
     user_id: lesson.userId,
     title: lesson.title,
+    subject: cleanSubject,
     video_url: lesson.videoUrl,
     platform: lesson.platform,
-    author: lesson.author || '',
+    author: packedAuthor,
     summary: lesson.summary,
     content: lesson.content,
     published_at: lesson.publishedAt,

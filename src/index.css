@@ -2,68 +2,216 @@
 
 @layer base {
   :root {
-    --rafiqi-primary: #1E2BD6;
-    --rafiqi-secondary: #7C3AED;
-    --rafiqi-accent: #FFC107;
-    --rafiqi-text: #0F1B4C;
-    --rafiqi-bg-start: #AED6F1;
-    --rafiqi-bg-end: #C4B5FD;
+    --rafiqi-primary: #1E2AD3;
+    --rafiqi-secondary: #FFC400;
+    --rafiqi-tertiary: #8B3DFF;
+    --rafiqi-bg: #DCE8FF;
+    --rafiqi-ink: #1A1B4A;
   }
 
   html {
     direction: rtl;
-    font-family: 'Tajawal', 'Cairo', system-ui, -apple-system, sans-serif;
-    color: #0F1B4C;
+    font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+    color: #1A1B4A;
     scroll-behavior: smooth;
   }
 
   body {
     margin: 0;
     min-height: 100vh;
-    background: linear-gradient(155deg, #AED6F1 0%, #C4B5FD 100%);
-    background-attachment: fixed;
-    color: #0F1B4C;
+    background-color: #DCE8FF;
+    font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+    color: #1A1B4A;
     -webkit-font-smoothing: antialiased;
   }
 
+  h1, h2, h3, h4, button, input, textarea, select {
+    font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+  }
+
   h1, h2, h3, h4 {
-    font-family: 'Cairo', 'Tajawal', system-ui, sans-serif;
     text-wrap: balance;
   }
 }
 
+/* Unified Rafiqi Card Anatomy */
 .rafiqi-card {
   background-color: #FFFFFF;
   border-radius: 1.5rem;
-  box-shadow: 0 12px 32px -12px rgba(15, 27, 76, 0.14);
+  border: 1px solid rgba(26, 27, 74, 0.08);
+  box-shadow: 0 14px 34px -14px rgba(26, 27, 74, 0.16);
+}
+
+.rafiqi-icon-box {
+  width: 3rem;
+  height: 3rem;
+  border-radius: 1rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 8px 18px -8px rgba(26, 27, 74, 0.25);
+}
+
+/* Global interactive button polish, spring-release, and tactile press */
+button,
+[role="button"] {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition:
+    transform 190ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 170ms ease,
+    box-shadow 190ms ease,
+    background-color 180ms ease,
+    border-color 180ms ease,
+    color 160ms ease,
+    opacity 160ms ease;
+}
+
+button:not(:disabled):hover,
+[role="button"]:not([aria-disabled="true"]):hover {
+  filter: brightness(1.05);
+}
+
+button:not(:disabled):active,
+button.is-pressed:not(:disabled),
+[role="button"]:not([aria-disabled="true"]):active,
+[role="button"].is-pressed:not(:disabled) {
+  transform: scale(0.95);
+  filter: brightness(0.95);
 }
 
 .rafiqi-btn-primary {
-  background-color: #1E2BD6;
+  background-color: #1E2AD3;
   color: #FFFFFF;
-  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+  box-shadow: 0 10px 22px -8px rgba(30, 42, 211, 0.48);
 }
 
 .rafiqi-btn-primary:hover:not(:disabled) {
-  background-color: #1723B5;
-}
-
-.rafiqi-btn-primary:active:not(:disabled) {
-  transform: scale(0.98);
+  background-color: #1E2AD3;
+  box-shadow: 0 12px 26px -6px rgba(30, 42, 211, 0.58);
 }
 
 .rafiqi-btn-gold {
-  background-color: #FFC107;
-  color: #0F1B4C;
-  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+  background-color: #FFC400;
+  color: #1A1B4A;
+  box-shadow: 0 10px 22px -8px rgba(255, 196, 0, 0.55);
 }
 
 .rafiqi-btn-gold:hover:not(:disabled) {
-  background-color: #F5B500;
+  background-color: #FFC400;
+  box-shadow: 0 12px 26px -6px rgba(255, 196, 0, 0.65);
 }
 
-.rafiqi-btn-gold:active:not(:disabled) {
-  transform: scale(0.98);
+.rafiqi-btn-violet {
+  background-color: #8B3DFF;
+  color: #FFFFFF;
+  box-shadow: 0 10px 22px -8px rgba(139, 61, 255, 0.48);
+}
+
+.rafiqi-btn-violet:hover:not(:disabled) {
+  background-color: #8B3DFF;
+  box-shadow: 0 12px 26px -6px rgba(139, 61, 255, 0.58);
+}
+
+.rafiqi-btn-navy {
+  background-color: #1A1B4A;
+  color: #FFFFFF;
+  box-shadow: 0 10px 22px -8px rgba(26, 27, 74, 0.45);
+}
+
+.rafiqi-btn-navy:hover:not(:disabled) {
+  background-color: #1E2AD3;
+  box-shadow: 0 12px 26px -6px rgba(30, 42, 211, 0.48);
+}
+
+/* Global luminous pointer ripple layer */
+.rafiqi-ripple-layer {
+  position: fixed;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 9999;
+}
+
+.rafiqi-ripple-wave {
+  position: absolute;
+  border-radius: 9999px;
+  transform: scale(0);
+  opacity: 0.9;
+  pointer-events: none;
+  animation: rafiqi-ripple-expand 540ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.rafiqi-ripple-wave-light {
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.65) 0%,
+    rgba(255, 196, 0, 0.25) 55%,
+    rgba(255, 255, 255, 0) 75%
+  );
+}
+
+.rafiqi-ripple-wave-dark {
+  background: radial-gradient(
+    circle,
+    rgba(30, 42, 211, 0.25) 0%,
+    rgba(139, 61, 255, 0.14) 55%,
+    rgba(30, 42, 211, 0) 75%
+  );
+}
+
+@keyframes rafiqi-ripple-expand {
+  to {
+    transform: scale(1);
+    opacity: 0;
+  }
+}
+
+/* Action feedback states */
+.rafiqi-btn-state-success {
+  background-color: #10B981 !important;
+  color: #FFFFFF !important;
+  border-color: #059669 !important;
+  box-shadow: 0 8px 20px -4px rgba(16, 185, 129, 0.45) !important;
+  animation: rafiqi-pop 340ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rafiqi-btn-state-error {
+  background-color: #EF4444 !important;
+  color: #FFFFFF !important;
+  border-color: #DC2626 !important;
+  box-shadow: 0 8px 20px -4px rgba(239, 68, 68, 0.45) !important;
+  animation: rafiqi-shake 420ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+
+@keyframes rafiqi-pop {
+  0% {
+    transform: scale(0.95);
+  }
+  55% {
+    transform: scale(1.03);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes rafiqi-shake {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-6px);
+  }
+  40% {
+    transform: translateX(6px);
+  }
+  60% {
+    transform: translateX(-5px);
+  }
+  80% {
+    transform: translateX(5px);
+  }
 }
 
 .tabular-nums {

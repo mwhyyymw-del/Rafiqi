@@ -7,9 +7,15 @@ import {
   Loader2,
   CheckCircle2,
   AlertCircle,
+  Eye,
 } from 'lucide-react';
 import { analyzeUploadedFile } from '../services/apiService';
 import { createLesson, saveStudentFile } from '../services/supabaseService';
+import {
+  formatLessonDropdownLabel,
+  saveCustomSubjectOption,
+} from '../utils/lessonDisplay';
+import { LessonSubjectPicker } from './LessonSubjectPicker';
 import type { Lesson, StudentFile } from '../types';
 
 interface UploadFileModalProps {
@@ -19,7 +25,7 @@ interface UploadFileModalProps {
   onFileSaved: (file: StudentFile, createdLesson?: Lesson) => void;
 }
 
-const MAX_NON_IMAGE_BYTES = 3 * 1024 * 1024; // Keeps base64 JSON safely under Vercel 4.5MB limit
+const MAX_NON_IMAGE_BYTES = 3 * 1024 * 1024;
 const MAX_RAW_IMAGE_BYTES = 15 * 1024 * 1024;
 
 function compressImageToDataUrl(
@@ -82,9 +88,18 @@ export const UploadFileModal: React.FC<UploadFileModalProps> = ({
   const [compressedImageDataUrl, setCompressedImageDataUrl] =
     useState<string>('');
   const [linkedLessonId, setLinkedLessonId] = useState<string>('new');
+  const [newLessonTitle, setNewLessonTitle] = useState('');
+  const [newLessonSubject, setNewLessonSubject] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const isCreatingNewLesson = linkedLessonId === 'new';
+  const trimmedTitle = newLessonTitle.trim();
+  const trimmedSubject = newLessonSubject.trim();
+  const canSubmit =
+    Boolean(selectedFile) &&
+    (!isCreatingNewLesson || Boolean(trimmedTitle && trimmedSubject));
 
   const handleFilePick = async (file: File | undefined) => {
     if (!file) return;
@@ -141,12 +156,26 @@ export const UploadFileModal: React.FC<UploadFileModalProps> = ({
       setErrorMsg('يرجى اختيار صورة أو ملف أولاً.');
       return;
     }
+    if (isCreatingNewLesson) {
+      if (!trimmedTitle) {
+        setErrorMsg('يرجى كتابة عنوان الدرس أولاً (مثال: تعليم كتابة الحروف).');
+        return;
+      }
+      if (!trimmedSubject) {
+        setErrorMsg('يرجى اختيار اسم المادة أو إضافة مادة جديدة قبل الحفظ.');
+        return;
+      }
+    }
 
     setLoading(true);
     setErrorMsg('');
     try {
+      if (isCreatingNewLesson) {
+        saveCustomSubjectOption(trimmedSubject);
+      }
+
       const linkedLesson =
-        linkedLessonId !== 'new'
+        !isCreatingNewLesson
           ? lessons.find((l) => l.id === linkedLessonId)
           : undefined;
 
@@ -173,15 +202,16 @@ export const UploadFileModal: React.FC<UploadFileModalProps> = ({
         mimeType: uploadMime,
         base64Data,
         textContent,
-        lessonTitle: linkedLesson?.title,
+        lessonTitle: isCreatingNewLesson ? trimmedTitle : linkedLesson?.title,
       });
 
       let targetLessonId = linkedLesson?.id || null;
       let newLesson: Lesson | undefined;
 
-      if (linkedLessonId === 'new') {
+      if (isCreatingNewLesson) {
         newLesson = await createLesson(userId, {
-          title: analyzed.suggestedTitle || selectedFile.name,
+          title: trimmedTitle,
+          subject: trimmedSubject,
           videoUrl: '',
           platform: selectedFile.type.startsWith('image/')
             ? 'صورة مرفوعة'
@@ -215,25 +245,25 @@ export const UploadFileModal: React.FC<UploadFileModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#0F1B4C]/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-[#1A1B4A]/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="upload-file-title"
     >
       <div className="w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl p-6 max-h-[92vh] overflow-y-auto">
-        <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-100">
+        <div className="flex items-center justify-between gap-4 pb-4 border-b border-[#DCE8FF]">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-[#7C3AED]/10 text-[#7C3AED] flex items-center justify-center">
-              <UploadCloud className="w-6 h-6" />
+            <div className="rafiqi-icon-box bg-[#8B3DFF] text-white">
+              <UploadCloud className="w-6 h-6 text-[#FFC400]" />
             </div>
             <div>
               <h2
                 id="upload-file-title"
-                className="text-xl font-extrabold text-[#0F1B4C]"
+                className="text-xl font-extrabold text-[#1A1B4A]"
               >
                 ارفع ملف أو صورة
               </h2>
-              <p className="text-sm text-[#0F1B4C]/70">
+              <p className="text-sm text-[#1A1B4A]/70">
                 سيتعرف رفيقي على المحتوى ويشرحه لك فوراً
               </p>
             </div>
@@ -242,15 +272,15 @@ export const UploadFileModal: React.FC<UploadFileModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="إغلاق"
-            className="min-w-[44px] min-h-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-[#0F1B4C] cursor-pointer"
+            className="min-w-[44px] min-h-[44px] rounded-xl bg-[#DCE8FF] hover:bg-[#1E2AD3] text-[#1A1B4A] hover:text-white flex items-center justify-center cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {errorMsg && (
-          <div className="mt-4 p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-sm font-medium flex items-start gap-2.5">
-            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-red-600" />
+          <div className="mt-4 p-3.5 rounded-2xl bg-[#8B3DFF]/10 border border-[#8B3DFF]/30 text-[#1A1B4A] text-sm font-bold flex items-start gap-2.5">
+            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-[#8B3DFF]" />
             <span>{errorMsg}</span>
           </div>
         )}
@@ -269,7 +299,7 @@ export const UploadFileModal: React.FC<UploadFileModalProps> = ({
           <button
             type="button"
             onClick={() => inputRef.current?.click()}
-            className="w-full min-h-[140px] p-5 rounded-2xl border-2 border-dashed border-[#7C3AED]/40 bg-[#C4B5FD]/15 hover:bg-[#C4B5FD]/25 transition-colors flex flex-col items-center justify-center text-center gap-2 cursor-pointer"
+            className="w-full min-h-[132px] p-5 rounded-2xl border-2 border-dashed border-[#8B3DFF]/45 bg-[#DCE8FF]/35 hover:bg-[#DCE8FF]/65 transition-colors flex flex-col items-center justify-center text-center gap-2 cursor-pointer"
           >
             {previewUrl ? (
               <img
@@ -279,20 +309,20 @@ export const UploadFileModal: React.FC<UploadFileModalProps> = ({
                 className="max-h-40 rounded-xl object-contain"
               />
             ) : selectedFile ? (
-              <div className="flex items-center gap-3 text-[#0F1B4C]">
-                <FileText className="w-8 h-8 text-[#7C3AED]" />
+              <div className="flex items-center gap-3 text-[#1A1B4A]">
+                <FileText className="w-8 h-8 text-[#8B3DFF]" />
                 <span className="font-bold text-base">{selectedFile.name}</span>
               </div>
             ) : (
               <>
-                <div className="flex items-center gap-2 text-[#7C3AED]">
+                <div className="flex items-center gap-2 text-[#8B3DFF]">
                   <ImageIcon className="w-7 h-7" />
                   <FileText className="w-7 h-7" />
                 </div>
-                <span className="font-extrabold text-base text-[#0F1B4C]">
+                <span className="font-extrabold text-base text-[#1A1B4A]">
                   اضغط لاختيار صورة أو ملف PDF أو نص
                 </span>
-                <span className="text-sm text-[#0F1B4C]/65">
+                <span className="text-sm text-[#1A1B4A]/65">
                   صورة سبورة، ورقة عمل، كتاب، أو ملخص (يتم ضغط الصور تلقائياً)
                 </span>
               </>
@@ -302,7 +332,7 @@ export const UploadFileModal: React.FC<UploadFileModalProps> = ({
           <div>
             <label
               htmlFor="file-lesson-link"
-              className="block text-sm font-bold text-[#0F1B4C] mb-1.5"
+              className="block text-sm font-bold text-[#1A1B4A] mb-1.5"
             >
               ربط الملف بدرس
             </label>
@@ -310,22 +340,59 @@ export const UploadFileModal: React.FC<UploadFileModalProps> = ({
               id="file-lesson-link"
               value={linkedLessonId}
               onChange={(e) => setLinkedLessonId(e.target.value)}
-              className="w-full min-h-[52px] px-4 rounded-2xl border border-slate-200 bg-slate-50 text-[#0F1B4C] text-base font-medium focus:outline-none focus:ring-2 focus:ring-[#7C3AED] focus:bg-white"
+              className="w-full min-h-[52px] px-4 rounded-2xl border border-[#DCE8FF] bg-[#DCE8FF]/30 text-[#1A1B4A] text-base font-medium focus:outline-none focus:ring-2 focus:ring-[#8B3DFF] focus:bg-white"
             >
-              <option value="new">إنشاء درس جديد من هذا الملف تلقائياً</option>
+              <option value="new">إنشاء درس جديد لهذا الملف</option>
               {lessons.map((l) => (
                 <option key={l.id} value={l.id}>
-                  إلحاق بدرس: {l.title}
+                  إلحاق بدرس: {formatLessonDropdownLabel(l)}
                 </option>
               ))}
             </select>
           </div>
 
+          {isCreatingNewLesson && (
+            <div className="space-y-4 p-4 rounded-2xl bg-[#DCE8FF]/35 border border-[#1E2AD3]/15">
+              <div>
+                <label
+                  htmlFor="upload-lesson-title"
+                  className="block text-sm font-bold text-[#1A1B4A] mb-1.5"
+                >
+                  عنوان الدرس *
+                </label>
+                <input
+                  id="upload-lesson-title"
+                  type="text"
+                  required
+                  value={newLessonTitle}
+                  onChange={(e) => setNewLessonTitle(e.target.value)}
+                  placeholder="مثال: تعليم كتابة الحروف"
+                  className="w-full min-h-[50px] px-4 rounded-2xl border border-[#DCE8FF] bg-white text-[#1A1B4A] text-base font-bold focus:outline-none focus:ring-2 focus:ring-[#8B3DFF]"
+                />
+              </div>
+
+              <LessonSubjectPicker
+                id="upload-lesson-subject"
+                label="اسم المادة *"
+                value={newLessonSubject}
+                onChange={setNewLessonSubject}
+                disabled={loading}
+              />
+
+              <div className="p-3 rounded-2xl bg-[#FFC400]/25 border border-[#FFC400] flex items-center gap-2.5 text-sm font-extrabold text-[#1A1B4A]">
+                <Eye className="w-4 h-4 shrink-0 text-[#1E2AD3]" />
+                <span>
+                  سيتم الحفظ كـ: {trimmedTitle || '---'} - {trimmedSubject || '---'}
+                </span>
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-col sm:flex-row gap-3 pt-2">
             <button
               type="submit"
-              disabled={loading || !selectedFile}
-              className="flex-1 min-h-[54px] rounded-2xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-extrabold text-base flex items-center justify-center gap-2 shadow-sm disabled:opacity-50 cursor-pointer"
+              disabled={loading || !canSubmit}
+              className="flex-1 min-h-[54px] rounded-2xl rafiqi-btn-violet font-extrabold text-base flex items-center justify-center gap-2 shadow-sm disabled:opacity-50 cursor-pointer"
             >
               {loading ? (
                 <>
@@ -343,7 +410,7 @@ export const UploadFileModal: React.FC<UploadFileModalProps> = ({
               type="button"
               onClick={onClose}
               disabled={loading}
-              className="min-h-[54px] px-6 rounded-2xl bg-slate-100 hover:bg-slate-200 text-[#0F1B4C] font-bold text-base cursor-pointer"
+              className="min-h-[54px] px-6 rounded-2xl bg-[#DCE8FF] hover:bg-[#1E2AD3] text-[#1A1B4A] hover:text-white font-bold text-base cursor-pointer"
             >
               إلغاء
             </button>

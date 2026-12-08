@@ -385,8 +385,8 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
   if (loading && !data) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center gap-3 p-6">
-        <Loader2 className="w-8 h-8 animate-spin text-[#1E2BD6]" />
-        <p className="font-bold text-[#0F1B4C]">جاري تحميل لوحة المالك...</p>
+        <Loader2 className="w-8 h-8 animate-spin text-[#1E2AD3]" />
+        <p className="font-bold text-[#1A1B4A]">جاري تحميل لوحة المالك...</p>
       </div>
     );
   }
@@ -404,20 +404,20 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
   return (
     <div className="min-h-screen flex flex-col pb-12">
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 bg-white/92 backdrop-blur-md border-b border-[#0F1B4C]/10 shadow-sm">
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[#1A1B4A]/10 shadow-sm">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <img
               src={RAFIQI_LOGO_URL}
               alt="رفيقي"
               referrerPolicy="no-referrer"
-              className="w-10 h-10 rounded-xl object-cover border border-[#AED6F1]"
+              className="w-10 h-10 rounded-xl object-cover border border-[#DCE8FF]"
             />
             <div>
-              <span className="font-extrabold text-lg text-[#0F1B4C] block leading-tight">
+              <span className="font-extrabold text-lg text-[#1A1B4A] block leading-tight">
                 لوحة إدارة رفيقي
               </span>
-              <span className="text-xs font-bold text-[#7C3AED]">
+              <span className="text-xs font-bold text-[#8B3DFF]">
                 {data?.role === 'owner' ? 'المالك' : 'نائب المالك'}: {data?.username}
               </span>
             </div>
@@ -427,7 +427,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
             <button
               type="button"
               onClick={onBackToLanding}
-              className="min-h-[44px] px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0F1B4C] font-bold text-sm flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[44px] px-3.5 rounded-xl bg-[#DCE8FF] hover:bg-[#1E2AD3] text-[#1A1B4A] hover:text-white font-bold text-sm flex items-center gap-1.5 cursor-pointer"
             >
               <ArrowRight className="w-4 h-4" />
               <span className="hidden sm:inline">الصفحة الرئيسية</span>
@@ -435,7 +435,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
             <button
               type="button"
               onClick={onSignOut}
-              className="min-h-[44px] px-3.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-bold text-sm flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[44px] px-3.5 rounded-xl bg-[#8B3DFF]/15 hover:bg-[#1A1B4A] text-[#1A1B4A] hover:text-white font-bold text-sm flex items-center gap-1.5 cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
               <span>تسجيل خروج</span>
@@ -446,9 +446,11 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
 
       <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-6 space-y-6">
         {/* Privacy Guarantee Notice */}
-        <section className="rafiqi-card p-5 bg-gradient-to-l from-[#1E2BD6] to-[#7C3AED] text-white">
+        <section className="rafiqi-card p-5 bg-[#1E2AD3] text-white">
           <div className="flex items-start gap-3">
-            <ShieldCheck className="w-7 h-7 text-[#FFC107] shrink-0 mt-0.5" />
+            <div className="rafiqi-icon-box bg-[#FFC400] text-[#1A1B4A]">
+              <ShieldCheck className="w-6 h-6" />
+            </div>
             <div>
               <h1 className="text-lg sm:text-xl font-extrabold">
                 خصوصية تامة للطلاب
@@ -465,15 +467,15 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
           <div
             className={`p-4 rounded-2xl font-bold text-sm sm:text-base flex items-center justify-between gap-3 ${
               feedback.type === 'success'
-                ? 'bg-emerald-50 border border-emerald-200 text-emerald-900'
-                : 'bg-red-50 border border-red-200 text-red-800'
+                ? 'bg-white border-2 border-[#1E2AD3] text-[#1A1B4A]'
+                : 'bg-[#8B3DFF]/10 border-2 border-[#8B3DFF] text-[#1A1B4A]'
             }`}
           >
             <div className="flex items-center gap-2.5">
               {feedback.type === 'success' ? (
-                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                <CheckCircle2 className="w-5 h-5 text-[#1E2AD3] shrink-0" />
               ) : (
-                <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
+                <AlertCircle className="w-5 h-5 text-[#8B3DFF] shrink-0" />
               )}
               <span>{feedback.text}</span>
             </div>
@@ -490,37 +492,37 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
         {/* KPI Grid + Free Trial Editor */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="rafiqi-card p-5">
-            <div className="flex items-center justify-between text-[#1E2BD6] mb-2">
-              <span className="text-sm font-bold text-[#0F1B4C]/70">
+            <div className="flex items-center justify-between text-[#1E2AD3] mb-2">
+              <span className="text-sm font-bold text-[#1A1B4A]/70">
                 عدد الطلاب المشتركين
               </span>
-              <Crown className="w-6 h-6 text-[#FFC107]" />
+              <Crown className="w-6 h-6 text-[#FFC400]" />
             </div>
-            <p className="text-3xl font-extrabold text-[#1E2BD6] tabular-nums">
+            <p className="text-3xl font-extrabold text-[#1E2AD3] tabular-nums">
               {data?.stats.activeSubscribersCount ?? 0}
             </p>
           </div>
 
           <div className="rafiqi-card p-5">
-            <div className="flex items-center justify-between text-[#7C3AED] mb-2">
-              <span className="text-sm font-bold text-[#0F1B4C]/70">
+            <div className="flex items-center justify-between text-[#8B3DFF] mb-2">
+              <span className="text-sm font-bold text-[#1A1B4A]/70">
                 طلاب التجربة المجانية
               </span>
               <Clock className="w-6 h-6" />
             </div>
-            <p className="text-3xl font-extrabold text-[#7C3AED] tabular-nums">
+            <p className="text-3xl font-extrabold text-[#8B3DFF] tabular-nums">
               {data?.stats.trialStudentsCount ?? 0}
             </p>
           </div>
 
           <div className="rafiqi-card p-5">
-            <div className="flex items-center justify-between text-[#0F1B4C] mb-2">
-              <span className="text-sm font-bold text-[#0F1B4C]/70">
+            <div className="flex items-center justify-between text-[#1A1B4A] mb-2">
+              <span className="text-sm font-bold text-[#1A1B4A]/70">
                 إجمالي حسابات الطلاب
               </span>
-              <Users className="w-6 h-6 text-[#1E2BD6]" />
+              <Users className="w-6 h-6 text-[#1E2AD3]" />
             </div>
-            <p className="text-3xl font-extrabold text-[#0F1B4C] tabular-nums">
+            <p className="text-3xl font-extrabold text-[#1A1B4A] tabular-nums">
               {data?.stats.totalStudentsCount ?? 0}
             </p>
           </div>
@@ -528,13 +530,13 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
           {/* Free Trial Days Card */}
           <form
             onSubmit={handleConfirmTrialDays}
-            className="rafiqi-card p-5 border-2 border-[#FFC107]"
+            className="rafiqi-card p-5 border-2 border-[#FFC400]"
           >
             <label
               htmlFor="trial-days-input"
-              className="flex items-center gap-1.5 text-sm font-extrabold text-[#0F1B4C] mb-2"
+              className="flex items-center gap-1.5 text-sm font-extrabold text-[#1A1B4A] mb-2"
             >
-              <Sparkles className="w-4 h-4 text-[#FFC107]" />
+              <Sparkles className="w-4 h-4 text-[#FFC400]" />
               <span>أيام التجربة المجانية</span>
             </label>
             <div className="flex items-center gap-2">
@@ -545,7 +547,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                 max={365}
                 value={trialInput}
                 onChange={(e) => setTrialInput(e.target.value)}
-                className="w-24 min-h-[46px] px-3 rounded-xl border border-slate-200 bg-slate-50 text-[#0F1B4C] font-extrabold text-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1E2BD6]"
+                className="w-24 min-h-[46px] px-3 rounded-xl border border-[#DCE8FF] bg-[#DCE8FF]/30 text-[#1A1B4A] font-extrabold text-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1E2AD3]"
               />
               <button
                 type="submit"
@@ -565,8 +567,8 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
             onClick={() => setActiveTab('students')}
             className={`min-h-[48px] px-4 rounded-xl font-extrabold text-sm sm:text-base flex items-center gap-2 cursor-pointer ${
               activeTab === 'students'
-                ? 'bg-[#1E2BD6] text-white'
-                : 'text-[#0F1B4C]/80 hover:bg-slate-100'
+                ? 'bg-[#1E2AD3] text-white'
+                : 'text-[#1A1B4A]/80 hover:bg-[#DCE8FF]'
             }`}
           >
             <Users className="w-4 h-4" />
@@ -578,8 +580,8 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
             onClick={() => setActiveTab('requests')}
             className={`min-h-[48px] px-4 rounded-xl font-extrabold text-sm sm:text-base flex items-center gap-2 cursor-pointer ${
               activeTab === 'requests'
-                ? 'bg-[#7C3AED] text-white'
-                : 'text-[#0F1B4C]/80 hover:bg-slate-100'
+                ? 'bg-[#8B3DFF] text-white'
+                : 'text-[#1A1B4A]/80 hover:bg-[#DCE8FF]'
             }`}
           >
             <MessageCircle className="w-4 h-4" />
@@ -593,8 +595,8 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
             onClick={() => setActiveTab('notifications')}
             className={`min-h-[48px] px-4 rounded-xl font-extrabold text-sm sm:text-base flex items-center gap-2 cursor-pointer ${
               activeTab === 'notifications'
-                ? 'bg-[#1E2BD6] text-white'
-                : 'text-[#0F1B4C]/80 hover:bg-slate-100'
+                ? 'bg-[#1E2AD3] text-white'
+                : 'text-[#1A1B4A]/80 hover:bg-[#DCE8FF]'
             }`}
           >
             <Bell className="w-4 h-4" />
@@ -608,8 +610,8 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                 onClick={() => setActiveTab('settings')}
                 className={`min-h-[48px] px-4 rounded-xl font-extrabold text-sm sm:text-base flex items-center gap-2 cursor-pointer ${
                   activeTab === 'settings'
-                    ? 'bg-[#FFC107] text-[#0F1B4C]'
-                    : 'text-[#0F1B4C]/80 hover:bg-slate-100'
+                    ? 'bg-[#FFC400] text-[#1A1B4A]'
+                    : 'text-[#1A1B4A]/80 hover:bg-[#DCE8FF]'
                 }`}
               >
                 <UserCog className="w-4 h-4" />
@@ -621,8 +623,8 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                 onClick={() => setActiveTab('sql')}
                 className={`min-h-[48px] px-4 rounded-xl font-extrabold text-sm sm:text-base flex items-center gap-2 cursor-pointer ${
                   activeTab === 'sql'
-                    ? 'bg-[#0F1B4C] text-white'
-                    : 'text-[#0F1B4C]/80 hover:bg-slate-100'
+                    ? 'bg-[#1A1B4A] text-white'
+                    : 'text-[#1A1B4A]/80 hover:bg-[#DCE8FF]'
                 }`}
               >
                 <Database className="w-4 h-4" />
@@ -642,7 +644,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="ابحث باسم الطالب أو الإيميل..."
-                  className="min-h-[48px] flex-1 min-w-[200px] px-4 rounded-xl border border-slate-200 bg-slate-50 text-[#0F1B4C] text-base focus:outline-none focus:ring-2 focus:ring-[#1E2BD6]"
+                  className="min-h-[48px] flex-1 min-w-[200px] px-4 rounded-xl border border-[#DCE8FF] bg-[#DCE8FF]/30 text-[#1A1B4A] text-base focus:outline-none focus:ring-2 focus:ring-[#1E2AD3]"
                 />
                 <select
                   aria-label="تصفية حسب الحالة"
@@ -652,7 +654,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                       e.target.value as 'all' | 'active' | 'trial' | 'suspended'
                     )
                   }
-                  className="min-h-[48px] px-3 rounded-xl border border-slate-200 bg-slate-50 text-[#0F1B4C] font-bold text-sm"
+                  className="min-h-[48px] px-3 rounded-xl border border-[#DCE8FF] bg-[#DCE8FF]/30 text-[#1A1B4A] font-bold text-sm"
                 >
                   <option value="all">جميع الطلاب</option>
                   <option value="active">مشترك نشط</option>
@@ -674,9 +676,9 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
             {showAddForm && (
               <form
                 onSubmit={handleAddStudent}
-                className="p-5 rounded-2xl bg-[#AED6F1]/25 border border-[#1E2BD6]/20 space-y-4"
+                className="p-5 rounded-2xl bg-[#DCE8FF]/55 border border-[#1E2AD3]/20 space-y-4"
               >
-                <h3 className="text-lg font-extrabold text-[#0F1B4C]">
+                <h3 className="text-lg font-extrabold text-[#1A1B4A]">
                   إضافة حساب طالب جديد
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -686,7 +688,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                     value={newStuUsername}
                     onChange={(e) => setNewStuUsername(e.target.value)}
                     placeholder="اسم المستخدم"
-                    className="min-h-[48px] px-3.5 rounded-xl border border-slate-200 bg-white text-[#0F1B4C]"
+                    className="min-h-[48px] px-3.5 rounded-xl border border-[#DCE8FF] bg-white text-[#1A1B4A]"
                   />
                   <input
                     type="email"
@@ -695,7 +697,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                     value={newStuEmail}
                     onChange={(e) => setNewStuEmail(e.target.value)}
                     placeholder="name@gmail.com"
-                    className="min-h-[48px] px-3.5 rounded-xl border border-slate-200 bg-white text-[#0F1B4C] text-left"
+                    className="min-h-[48px] px-3.5 rounded-xl border border-[#DCE8FF] bg-white text-[#1A1B4A] text-left"
                   />
                   <input
                     type="number"
@@ -705,7 +707,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                     value={newStuAge}
                     onChange={(e) => setNewStuAge(e.target.value)}
                     placeholder="العمر"
-                    className="min-h-[48px] px-3.5 rounded-xl border border-slate-200 bg-white text-[#0F1B4C]"
+                    className="min-h-[48px] px-3.5 rounded-xl border border-[#DCE8FF] bg-white text-[#1A1B4A]"
                   />
                   <input
                     type="password"
@@ -714,14 +716,14 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                     value={newStuPassword}
                     onChange={(e) => setNewStuPassword(e.target.value)}
                     placeholder="كلمة المرور (6+ أحرف)"
-                    className="min-h-[48px] px-3.5 rounded-xl border border-slate-200 bg-white text-[#0F1B4C] text-left"
+                    className="min-h-[48px] px-3.5 rounded-xl border border-[#DCE8FF] bg-white text-[#1A1B4A] text-left"
                   />
                   <select
                     value={newStuStatus}
                     onChange={(e) =>
                       setNewStuStatus(e.target.value as 'trial' | 'active')
                     }
-                    className="min-h-[48px] px-3.5 rounded-xl border border-slate-200 bg-white text-[#0F1B4C] font-bold"
+                    className="min-h-[48px] px-3.5 rounded-xl border border-[#DCE8FF] bg-white text-[#1A1B4A] font-bold"
                   >
                     <option value="trial">تجربة مجانية</option>
                     <option value="active">اشتراك مدفوع نشط</option>
@@ -730,7 +732,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                     <select
                       value={newStuPlan}
                       onChange={(e) => setNewStuPlan(e.target.value)}
-                      className="min-h-[48px] px-3.5 rounded-xl border border-slate-200 bg-white text-[#0F1B4C] font-bold"
+                      className="min-h-[48px] px-3.5 rounded-xl border border-[#DCE8FF] bg-white text-[#1A1B4A] font-bold"
                     >
                       <option value="اشتراك شهري">شهري (3000 ر.ي)</option>
                       <option value="اشتراك 3 أشهر">3 أشهر (8000 ر.ي)</option>
@@ -750,7 +752,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowAddForm(false)}
-                    className="min-h-[48px] px-5 rounded-xl bg-white text-[#0F1B4C] font-bold cursor-pointer"
+                    className="min-h-[48px] px-5 rounded-xl bg-white text-[#1A1B4A] font-bold cursor-pointer"
                   >
                     إلغاء
                   </button>
@@ -759,11 +761,11 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
             )}
 
             {filteredStudents.length === 0 ? (
-              <p className="py-8 text-center text-[#0F1B4C]/65 text-base">
+              <p className="py-8 text-center text-[#1A1B4A]/65 text-base">
                 لا يوجد طلاب مطابقون للبحث حالياً.
               </p>
             ) : (
-              <div className="divide-y divide-slate-100">
+              <div className="divide-y divide-[#DCE8FF]">
                 {filteredStudents.map((stu) => {
                   const statusLabel =
                     stu.status === 'active'
@@ -774,10 +776,10 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
 
                   const statusColor =
                     stu.status === 'active'
-                      ? 'text-emerald-700'
+                      ? 'text-[#1E2AD3]'
                       : stu.status === 'trial'
-                      ? 'text-[#7C3AED]'
-                      : 'text-red-700';
+                      ? 'text-[#8B3DFF]'
+                      : 'text-[#1A1B4A]/60';
 
                   return (
                     <div
@@ -786,14 +788,14 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                     >
                       <div className="space-y-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-lg font-extrabold text-[#0F1B4C]">
+                          <span className="text-lg font-extrabold text-[#1A1B4A]">
                             {stu.username}
                           </span>
                           <span className={`text-sm font-extrabold ${statusColor}`}>
                             · {statusLabel}
                           </span>
                         </div>
-                        <p className="text-sm text-[#0F1B4C]/70 tabular-nums">
+                        <p className="text-sm text-[#1A1B4A]/70 tabular-nums">
                           {stu.email} · العمر: {stu.age} · الباقة: {stu.planName} ·
                           ينتهي:{' '}
                           {new Date(stu.expiresAt).toLocaleDateString('ar-EG')}
@@ -806,7 +808,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                             <select
                               value={renewPlan}
                               onChange={(e) => setRenewPlan(e.target.value)}
-                              className="min-h-[44px] px-3 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold"
+                              className="min-h-[44px] px-3 rounded-xl border border-[#DCE8FF] bg-[#DCE8FF]/30 text-sm font-bold text-[#1A1B4A]"
                             >
                               <option value="اشتراك شهري">شهري</option>
                               <option value="اشتراك 3 أشهر">3 أشهر</option>
@@ -816,14 +818,14 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                             <button
                               type="button"
                               onClick={() => handleRenewStudent(stu.id)}
-                              className="min-h-[44px] px-4 rounded-xl bg-emerald-600 text-white font-bold text-sm cursor-pointer"
+                              className="min-h-[44px] px-4 rounded-xl rafiqi-btn-primary font-bold text-sm cursor-pointer"
                             >
                               تأكيد
                             </button>
                             <button
                               type="button"
                               onClick={() => setRenewTargetId(null)}
-                              className="min-h-[44px] px-3 rounded-xl bg-slate-100 text-[#0F1B4C] text-sm font-bold cursor-pointer"
+                              className="min-h-[44px] px-3 rounded-xl bg-[#DCE8FF] text-[#1A1B4A] text-sm font-bold cursor-pointer"
                             >
                               إلغاء
                             </button>
@@ -832,7 +834,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                           <button
                             type="button"
                             onClick={() => setRenewTargetId(stu.id)}
-                            className="min-h-[44px] px-3.5 rounded-xl bg-[#1E2BD6]/10 hover:bg-[#1E2BD6]/20 text-[#1E2BD6] font-bold text-sm flex items-center gap-1.5 cursor-pointer"
+                            className="min-h-[44px] px-3.5 rounded-xl bg-[#1E2AD3]/10 hover:bg-[#1E2AD3]/20 text-[#1E2AD3] font-bold text-sm flex items-center gap-1.5 cursor-pointer"
                           >
                             <RefreshCw className="w-4 h-4" />
                             <span>تجديد</span>
@@ -845,7 +847,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                             setNotifTarget(stu.username);
                             setActiveTab('notifications');
                           }}
-                          className="min-h-[44px] px-3.5 rounded-xl bg-[#FFC107]/25 hover:bg-[#FFC107]/40 text-[#0F1B4C] font-bold text-sm flex items-center gap-1.5 cursor-pointer"
+                          className="min-h-[44px] px-3.5 rounded-xl bg-[#FFC400]/25 hover:bg-[#FFC400]/40 text-[#1A1B4A] font-bold text-sm flex items-center gap-1.5 cursor-pointer"
                         >
                           <Bell className="w-4 h-4" />
                           <span>إشعار</span>
@@ -854,7 +856,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                         <button
                           type="button"
                           onClick={() => handleToggleSuspend(stu.id, stu.status)}
-                          className="min-h-[44px] px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0F1B4C] font-bold text-sm flex items-center gap-1.5 cursor-pointer"
+                          className="min-h-[44px] px-3.5 rounded-xl bg-[#DCE8FF] hover:bg-[#1E2AD3] text-[#1A1B4A] hover:text-white font-bold text-sm flex items-center gap-1.5 cursor-pointer"
                         >
                           <Ban className="w-4 h-4" />
                           <span>
@@ -866,7 +868,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                           type="button"
                           onClick={() => handleDeleteStudent(stu.id, stu.username)}
                           aria-label={`حذف ${stu.username}`}
-                          className="min-h-[44px] px-3 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-bold text-sm flex items-center gap-1.5 cursor-pointer"
+                          className="min-h-[44px] px-3 rounded-xl bg-[#8B3DFF]/15 hover:bg-[#1A1B4A] text-[#1A1B4A] hover:text-white font-bold text-sm flex items-center gap-1.5 cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
                           <span>حذف</span>
@@ -883,26 +885,26 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
         {/* Tab 2: Subscription Requests Notifications */}
         {activeTab === 'requests' && (
           <section className="rafiqi-card p-6 space-y-4">
-            <h2 className="text-xl font-extrabold text-[#0F1B4C]">
+            <h2 className="text-xl font-extrabold text-[#1A1B4A]">
               إشعارات طلبات الاشتراك الواردة
             </h2>
             {(data?.subscriptionRequests || []).length === 0 ? (
-              <p className="py-8 text-center text-[#0F1B4C]/65">
+              <p className="py-8 text-center text-[#1A1B4A]/65">
                 لا توجد طلبات اشتراك جديدة حتى الآن. عندما يضغط أي زائر على
                 «اشترك عبر واتساب» سيصلك إشعار هنا فوراً.
               </p>
             ) : (
-              <div className="divide-y divide-slate-100">
+              <div className="divide-y divide-[#DCE8FF]">
                 {data?.subscriptionRequests.map((reqItem) => (
                   <div
                     key={reqItem.id}
                     className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
                     <div>
-                      <p className="font-extrabold text-base text-[#0F1B4C]">
+                      <p className="font-extrabold text-base text-[#1A1B4A]">
                         طلب {reqItem.planName} ({reqItem.priceLabel})
                       </p>
-                      <p className="text-sm text-[#0F1B4C]/70 tabular-nums mt-0.5">
+                      <p className="text-sm text-[#1A1B4A]/70 tabular-nums mt-0.5">
                         {reqItem.studentName} · {reqItem.contactInfo} ·{' '}
                         {new Date(reqItem.createdAt).toLocaleString('ar-EG')}
                       </p>
@@ -916,7 +918,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                         تأكيد المعالجة
                       </button>
                     ) : (
-                      <span className="text-sm font-bold text-emerald-700">
+                      <span className="text-sm font-bold text-[#1E2AD3]">
                         تمت المعالجة
                       </span>
                     )}
@@ -931,14 +933,14 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
         {activeTab === 'notifications' && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <section className="rafiqi-card p-6 space-y-4">
-              <h2 className="text-xl font-extrabold text-[#0F1B4C]">
+              <h2 className="text-xl font-extrabold text-[#1A1B4A]">
                 إرسال إشعار للطلاب بتجديد الاشتراك
               </h2>
               <form onSubmit={handleSendNotif} className="space-y-4">
                 <div>
                   <label
                     htmlFor="notif-target"
-                    className="block text-sm font-bold text-[#0F1B4C] mb-1.5"
+                    className="block text-sm font-bold text-[#1A1B4A] mb-1.5"
                   >
                     المستلم
                   </label>
@@ -946,7 +948,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                     id="notif-target"
                     value={notifTarget}
                     onChange={(e) => setNotifTarget(e.target.value)}
-                    className="w-full min-h-[50px] px-4 rounded-xl border border-slate-200 bg-slate-50 font-bold text-[#0F1B4C]"
+                    className="w-full min-h-[50px] px-4 rounded-xl border border-[#DCE8FF] bg-[#DCE8FF]/30 font-bold text-[#1A1B4A]"
                   >
                     <option value="all">جميع الطلاب</option>
                     {(data?.students || []).map((s) => (
@@ -960,7 +962,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                 <div>
                   <label
                     htmlFor="notif-title"
-                    className="block text-sm font-bold text-[#0F1B4C] mb-1.5"
+                    className="block text-sm font-bold text-[#1A1B4A] mb-1.5"
                   >
                     عنوان الإشعار
                   </label>
@@ -970,14 +972,14 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                     required
                     value={notifTitle}
                     onChange={(e) => setNotifTitle(e.target.value)}
-                    className="w-full min-h-[50px] px-4 rounded-xl border border-slate-200 bg-slate-50 text-[#0F1B4C]"
+                    className="w-full min-h-[50px] px-4 rounded-xl border border-[#DCE8FF] bg-[#DCE8FF]/30 text-[#1A1B4A]"
                   />
                 </div>
 
                 <div>
                   <label
                     htmlFor="notif-msg"
-                    className="block text-sm font-bold text-[#0F1B4C] mb-1.5"
+                    className="block text-sm font-bold text-[#1A1B4A] mb-1.5"
                   >
                     نص الرسالة
                   </label>
@@ -987,7 +989,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                     required
                     value={notifMsg}
                     onChange={(e) => setNotifMsg(e.target.value)}
-                    className="w-full p-4 rounded-xl border border-slate-200 bg-slate-50 text-[#0F1B4C]"
+                    className="w-full p-4 rounded-xl border border-[#DCE8FF] bg-[#DCE8FF]/30 text-[#1A1B4A]"
                   />
                 </div>
 
@@ -1003,27 +1005,27 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
             </section>
 
             <section className="rafiqi-card p-6 space-y-4">
-              <h2 className="text-xl font-extrabold text-[#0F1B4C]">
+              <h2 className="text-xl font-extrabold text-[#1A1B4A]">
                 سجل الإشعارات المرسلة
               </h2>
               {(data?.notifications || []).length === 0 ? (
-                <p className="py-6 text-[#0F1B4C]/65">
+                <p className="py-6 text-[#1A1B4A]/65">
                   لم يتم إرسال إشعارات بعد.
                 </p>
               ) : (
-                <div className="divide-y divide-slate-100 max-h-[380px] overflow-y-auto">
+                <div className="divide-y divide-[#DCE8FF] max-h-[380px] overflow-y-auto">
                   {data?.notifications.map((n) => (
                     <div key={n.id} className="py-3">
-                      <p className="font-bold text-base text-[#0F1B4C]">
+                      <p className="font-bold text-base text-[#1A1B4A]">
                         {n.title}{' '}
-                        <span className="text-xs font-bold text-[#7C3AED]">
+                        <span className="text-xs font-bold text-[#8B3DFF]">
                           ({n.target === 'all' ? 'للجميع' : n.target})
                         </span>
                       </p>
-                      <p className="text-sm text-[#0F1B4C]/80 mt-0.5">
+                      <p className="text-sm text-[#1A1B4A]/80 mt-0.5">
                         {n.message}
                       </p>
-                      <p className="text-xs text-[#0F1B4C]/55 mt-1 tabular-nums">
+                      <p className="text-xs text-[#1A1B4A]/55 mt-1 tabular-nums">
                         {new Date(n.createdAt).toLocaleString('ar-EG')}
                       </p>
                     </div>
@@ -1038,7 +1040,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
         {activeTab === 'settings' && data?.role === 'owner' && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <section className="rafiqi-card p-6 space-y-4">
-              <h2 className="text-xl font-extrabold text-[#0F1B4C]">
+              <h2 className="text-xl font-extrabold text-[#1A1B4A]">
                 إعدادات المالك (تغيير اسم المستخدم وكلمة المرور)
               </h2>
               <form onSubmit={handleUpdateOwnerCreds} className="space-y-4">
@@ -1049,14 +1051,14 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                   value={currentPass}
                   onChange={(e) => setCurrentPass(e.target.value)}
                   placeholder="كلمة المرور الحالية *"
-                  className="w-full min-h-[50px] px-4 rounded-xl border border-slate-200 bg-slate-50 text-left"
+                  className="w-full min-h-[50px] px-4 rounded-xl border border-[#DCE8FF] bg-[#DCE8FF]/30 text-[#1A1B4A] text-left"
                 />
                 <input
                   type="text"
                   value={newOwnerUser}
                   onChange={(e) => setNewOwnerUser(e.target.value)}
                   placeholder="اسم المستخدم الجديد (اختياري)"
-                  className="w-full min-h-[50px] px-4 rounded-xl border border-slate-200 bg-slate-50"
+                  className="w-full min-h-[50px] px-4 rounded-xl border border-[#DCE8FF] bg-[#DCE8FF]/30 text-[#1A1B4A]"
                 />
                 <input
                   type="password"
@@ -1064,7 +1066,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                   value={newOwnerPass}
                   onChange={(e) => setNewOwnerPass(e.target.value)}
                   placeholder="كلمة المرور الجديدة (6+ أحرف، اختياري)"
-                  className="w-full min-h-[50px] px-4 rounded-xl border border-slate-200 bg-slate-50 text-left"
+                  className="w-full min-h-[50px] px-4 rounded-xl border border-[#DCE8FF] bg-[#DCE8FF]/30 text-[#1A1B4A] text-left"
                 />
                 <button
                   type="submit"
@@ -1076,7 +1078,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
             </section>
 
             <section className="rafiqi-card p-6 space-y-4">
-              <h2 className="text-xl font-extrabold text-[#0F1B4C]">
+              <h2 className="text-xl font-extrabold text-[#1A1B4A]">
                 إضافة نائب للمالك (لإدارة الموقع عند غيابك)
               </h2>
               <form onSubmit={handleAddDeputy} className="space-y-3">
@@ -1086,7 +1088,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                   value={deputyUser}
                   onChange={(e) => setDeputyUser(e.target.value)}
                   placeholder="اسم مستخدم النائب"
-                  className="w-full min-h-[50px] px-4 rounded-xl border border-slate-200 bg-slate-50"
+                  className="w-full min-h-[50px] px-4 rounded-xl border border-[#DCE8FF] bg-[#DCE8FF]/30 text-[#1A1B4A]"
                 />
                 <input
                   type="password"
@@ -1095,7 +1097,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                   value={deputyPass}
                   onChange={(e) => setDeputyPass(e.target.value)}
                   placeholder="كلمة مرور النائب (6+ أحرف)"
-                  className="w-full min-h-[50px] px-4 rounded-xl border border-slate-200 bg-slate-50 text-left"
+                  className="w-full min-h-[50px] px-4 rounded-xl border border-[#DCE8FF] bg-[#DCE8FF]/30 text-[#1A1B4A] text-left"
                 />
                 <button
                   type="submit"
@@ -1105,26 +1107,26 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                 </button>
               </form>
 
-              <div className="pt-4 border-t border-slate-100">
-                <h3 className="text-sm font-extrabold text-[#0F1B4C]/70 mb-2">
+              <div className="pt-4 border-t border-[#DCE8FF]">
+                <h3 className="text-sm font-extrabold text-[#1A1B4A]/70 mb-2">
                   النواب المسجلون:
                 </h3>
                 {data.deputies.length === 0 ? (
-                  <p className="text-sm text-[#0F1B4C]/60">
+                  <p className="text-sm text-[#1A1B4A]/60">
                     لا يوجد نواب مضافون حالياً.
                   </p>
                 ) : (
-                  <div className="divide-y divide-slate-100">
+                  <div className="divide-y divide-[#DCE8FF]">
                     {data.deputies.map((dep) => (
                       <div
                         key={dep.id}
                         className="py-2.5 flex items-center justify-between"
                       >
                         <div>
-                          <p className="font-bold text-[#0F1B4C]">
+                          <p className="font-bold text-[#1A1B4A]">
                             {dep.username}
                           </p>
-                          <p className="text-xs text-[#0F1B4C]/55 tabular-nums">
+                          <p className="text-xs text-[#1A1B4A]/55 tabular-nums">
                             أضيف بتاريخ{' '}
                             {new Date(dep.createdAt).toLocaleDateString('ar-EG')}
                           </p>
@@ -1132,7 +1134,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
                         <button
                           type="button"
                           onClick={() => handleRemoveDeputy(dep.id)}
-                          className="min-h-[40px] px-3 rounded-xl bg-red-50 text-red-700 font-bold text-xs cursor-pointer"
+                          className="min-h-[40px] px-3 rounded-xl bg-[#8B3DFF]/15 text-[#1A1B4A] font-bold text-xs cursor-pointer"
                         >
                           إزالة
                         </button>
@@ -1151,12 +1153,12 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
-                  <Database className="w-6 h-6 text-[#1E2BD6]" />
-                  <h2 className="text-xl sm:text-2xl font-extrabold text-[#0F1B4C]">
+                  <Database className="w-6 h-6 text-[#1E2AD3]" />
+                  <h2 className="text-xl sm:text-2xl font-extrabold text-[#1A1B4A]">
                     قاعدة بيانات الموقع - SQL
                   </h2>
                 </div>
-                <p className="text-sm sm:text-base text-[#0F1B4C]/75">
+                <p className="text-sm sm:text-base text-[#1A1B4A]/75">
                   هيكل الجداول الكامل للموقع (المستخدمين، الرفيق، المحادثات،
                   الرسائل، وجلسات المذاكرة) — يظهر للمالك فقط.
                 </p>
@@ -1169,7 +1171,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
               >
                 {sqlCopied ? (
                   <>
-                    <Check className="w-5 h-5 text-emerald-700" />
+                    <Check className="w-5 h-5 text-[#1A1B4A]" />
                     <span>تم النسخ!</span>
                   </>
                 ) : (
@@ -1183,9 +1185,9 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
 
             <div
               dir="ltr"
-              className="rounded-2xl bg-[#0F1B4C] text-slate-100 border border-[#1E2BD6]/40 shadow-inner overflow-hidden"
+              className="rounded-2xl bg-[#1A1B4A] text-white border border-[#1E2AD3]/40 shadow-inner overflow-hidden"
             >
-              <div className="px-4 py-2.5 bg-[#0A1336] border-b border-white/10 flex items-center justify-between text-xs font-bold text-[#AED6F1]">
+              <div className="px-4 py-2.5 bg-[#1A1B4A] border-b border-white/15 flex items-center justify-between text-xs font-bold text-[#DCE8FF]">
                 <span>rafiqi_schema.sql</span>
                 <span>PostgreSQL / Supabase</span>
               </div>

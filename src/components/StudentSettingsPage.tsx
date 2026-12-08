@@ -67,21 +67,21 @@ export const StudentSettingsPage: React.FC<StudentSettingsPageProps> = ({
   return (
     <div className="space-y-6 pb-24 md:pb-10">
       <section className="rafiqi-card p-6">
-        <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0F1B4C]">
+        <h1 className="text-2xl sm:text-3xl font-extrabold text-[#1A1B4A]">
           إعدادات الطالب
         </h1>
-        <p className="text-base text-[#0F1B4C]/75 mt-1">
+        <p className="text-base text-[#1A1B4A]/75 mt-1">
           يمكنك تغيير كلمة المرور الخاصة بحسابك ومتابعة حالة اشتراكك بخصوصية تامة
         </p>
 
-        <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap items-center gap-4 text-sm font-bold text-[#0F1B4C]/80">
+        <div className="mt-4 pt-4 border-t border-[#DCE8FF] flex flex-wrap items-center gap-4 text-sm font-bold text-[#1A1B4A]/80">
           <span>الاسم: {profile.fullName}</span>
           <span aria-hidden="true">·</span>
           <span>البريد: {profile.email}</span>
           {studentMeta && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="text-[#1E2BD6]">
+              <span className="text-[#1E2AD3]">
                 الحالة: {studentMeta.planName}
               </span>
             </>
@@ -90,32 +90,31 @@ export const StudentSettingsPage: React.FC<StudentSettingsPageProps> = ({
       </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Change Password Only */}
         <section className="rafiqi-card p-6">
           <div className="flex items-center gap-3 mb-4">
-            <div className="w-11 h-11 rounded-2xl bg-[#1E2BD6]/10 text-[#1E2BD6] flex items-center justify-center">
-              <Lock className="w-6 h-6" />
+            <div className="rafiqi-icon-box bg-[#1E2AD3] text-white">
+              <Lock className="w-6 h-6 text-[#FFC400]" />
             </div>
             <div>
-              <h2 className="text-xl font-extrabold text-[#0F1B4C]">
+              <h2 className="text-xl font-extrabold text-[#1A1B4A]">
                 تغيير كلمة المرور
               </h2>
-              <p className="text-sm text-[#0F1B4C]/70">
+              <p className="text-sm text-[#1A1B4A]/70">
                 حدّث كلمة مرور حسابك الخاص
               </p>
             </div>
           </div>
 
           {errorMsg && (
-            <div className="mb-4 p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-sm font-medium flex items-center gap-2">
-              <AlertCircle className="w-5 h-5 shrink-0 text-red-600" />
+            <div className="mb-4 p-3.5 rounded-2xl bg-[#8B3DFF]/10 border border-[#8B3DFF]/30 text-[#1A1B4A] text-sm font-bold flex items-center gap-2">
+              <AlertCircle className="w-5 h-5 shrink-0 text-[#8B3DFF]" />
               <span>{errorMsg}</span>
             </div>
           )}
 
           {successMsg && (
-            <div className="mb-4 p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm font-medium flex items-center gap-2">
-              <CheckCircle2 className="w-5 h-5 shrink-0 text-emerald-600" />
+            <div className="mb-4 p-3.5 rounded-2xl bg-[#DCE8FF] border border-[#1E2AD3]/30 text-[#1A1B4A] text-sm font-bold flex items-center gap-2">
+              <CheckCircle2 className="w-5 h-5 shrink-0 text-[#1E2AD3]" />
               <span>{successMsg}</span>
             </div>
           )}
@@ -124,7 +123,7 @@ export const StudentSettingsPage: React.FC<StudentSettingsPageProps> = ({
             <div>
               <label
                 htmlFor="student-new-pass"
-                className="block text-sm font-bold text-[#0F1B4C] mb-1.5"
+                className="block text-sm font-bold text-[#1A1B4A] mb-1.5"
               >
                 كلمة المرور الجديدة
               </label>
@@ -137,13 +136,13 @@ export const StudentSettingsPage: React.FC<StudentSettingsPageProps> = ({
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full min-h-[52px] px-4 pl-12 rounded-2xl border border-slate-200 bg-slate-50 text-[#0F1B4C] text-base text-left focus:outline-none focus:ring-2 focus:ring-[#1E2BD6] focus:bg-white"
+                  className="w-full min-h-[52px] px-4 pl-12 rounded-2xl border border-[#DCE8FF] bg-[#DCE8FF]/30 text-[#1A1B4A] text-base text-left focus:outline-none focus:ring-2 focus:ring-[#1E2AD3] focus:bg-white"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPass((p) => !p)}
                   aria-label={showPass ? 'إخفاء' : 'إظهار'}
-                  className="absolute left-2 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center text-[#0F1B4C]/60 cursor-pointer"
+                  className="absolute left-2 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center text-[#1A1B4A]/60 cursor-pointer"
                 >
                   {showPass ? (
                     <EyeOff className="w-5 h-5" />
@@ -157,7 +156,7 @@ export const StudentSettingsPage: React.FC<StudentSettingsPageProps> = ({
             <div>
               <label
                 htmlFor="student-confirm-pass"
-                className="block text-sm font-bold text-[#0F1B4C] mb-1.5"
+                className="block text-sm font-bold text-[#1A1B4A] mb-1.5"
               >
                 تأكيد كلمة المرور الجديدة
               </label>
@@ -169,7 +168,7 @@ export const StudentSettingsPage: React.FC<StudentSettingsPageProps> = ({
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full min-h-[52px] px-4 rounded-2xl border border-slate-200 bg-slate-50 text-[#0F1B4C] text-base text-left focus:outline-none focus:ring-2 focus:ring-[#1E2BD6] focus:bg-white"
+                className="w-full min-h-[52px] px-4 rounded-2xl border border-[#DCE8FF] bg-[#DCE8FF]/30 text-[#1A1B4A] text-base text-left focus:outline-none focus:ring-2 focus:ring-[#1E2AD3] focus:bg-white"
               />
             </div>
 
@@ -183,11 +182,12 @@ export const StudentSettingsPage: React.FC<StudentSettingsPageProps> = ({
           </form>
         </section>
 
-        {/* Privacy & Notifications */}
         <section className="space-y-6">
-          <div className="rafiqi-card p-6 bg-gradient-to-l from-[#1E2BD6] to-[#7C3AED] text-white">
+          <div className="rafiqi-card p-6 bg-[#1E2AD3] text-white">
             <div className="flex items-start gap-3">
-              <ShieldCheck className="w-7 h-7 text-[#FFC107] shrink-0 mt-0.5" />
+              <div className="rafiqi-icon-box bg-[#FFC400] text-[#1A1B4A]">
+                <ShieldCheck className="w-6 h-6" />
+              </div>
               <div>
                 <h2 className="text-lg font-extrabold">ضمان الخصوصية التامة</h2>
                 <p className="text-white/90 text-sm sm:text-base mt-1 leading-relaxed">
@@ -199,28 +199,33 @@ export const StudentSettingsPage: React.FC<StudentSettingsPageProps> = ({
           </div>
 
           <div className="rafiqi-card p-6">
-            <div className="flex items-center gap-2.5 mb-3">
-              <Bell className="w-5 h-5 text-[#7C3AED]" />
-              <h2 className="text-lg font-extrabold text-[#0F1B4C]">
-                إشعارات الاشتراك من الإدارة
-              </h2>
+            <div className="flex items-center gap-3 mb-3">
+              <div className="rafiqi-icon-box bg-[#8B3DFF] text-white">
+                <Bell className="w-5 h-5 text-[#FFC400]" />
+              </div>
+              <div>
+                <h2 className="text-lg font-extrabold text-[#1A1B4A]">
+                  إشعارات الاشتراك من الإدارة
+                </h2>
+                <p className="text-xs text-[#1A1B4A]/70">آخر التنبيهات الموجهة لحسابك</p>
+              </div>
             </div>
 
             {notifications.length === 0 ? (
-              <p className="text-sm sm:text-base text-[#0F1B4C]/65 py-3">
+              <p className="text-sm sm:text-base text-[#1A1B4A]/65 py-3">
                 لا توجد إشعارات جديدة حالياً.
               </p>
             ) : (
-              <div className="divide-y divide-slate-100">
+              <div className="divide-y divide-[#DCE8FF]">
                 {notifications.map((note) => (
                   <div key={note.id} className="py-3">
-                    <p className="font-bold text-base text-[#0F1B4C]">
+                    <p className="font-bold text-base text-[#1A1B4A]">
                       {note.title}
                     </p>
-                    <p className="text-sm text-[#0F1B4C]/80 mt-0.5">
+                    <p className="text-sm text-[#1A1B4A]/80 mt-0.5">
                       {note.message}
                     </p>
-                    <p className="text-xs text-[#0F1B4C]/55 mt-1 tabular-nums">
+                    <p className="text-xs text-[#1A1B4A]/55 mt-1 tabular-nums">
                       {new Date(note.createdAt).toLocaleDateString('ar-EG')}
                     </p>
                   </div>

@@ -13,6 +13,7 @@ import {
   Keyboard,
   AudioLines,
   AlertCircle,
+  Check,
 } from 'lucide-react';
 import {
   generateFlashcards,
@@ -23,6 +24,11 @@ import {
   RAFIQI_LOGO_URL,
   saveChatMessage,
 } from '../services/supabaseService';
+import { useActionFeedback } from '../hooks/useActionFeedback';
+import {
+  formatLessonDropdownLabel,
+  getRealLessonTitle,
+} from '../utils/lessonDisplay';
 import type {
   ChatMessage,
   Flashcard,
@@ -90,20 +96,22 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
   const [sending, setSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Voice recording state (Web Speech API ar-SA + Browser Speech Synthesis)
   const [isRecording, setIsRecording] = useState(false);
   const [voiceTranscript, setVoiceTranscript] = useState('');
   const [playingMsgId, setPlayingMsgId] = useState<string | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
 
-  // Flashcards modal state
   const [flashcards, setFlashcards] = useState<Flashcard[] | null>(null);
   const [loadingCards, setLoadingCards] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const { getState, classForState, runAction } = useActionFeedback(1500);
 
   const activeLesson =
     lessons.find((l) => l.id === selectedLessonId) || lessons[0] || null;
+  const activeLessonTitle = activeLesson
+    ? getRealLessonTitle(activeLesson, files)
+    : '';
 
   const relatedFiles = files.filter((f) =>
     activeLesson ? f.lessonId === activeLesson.id || !f.lessonId : true
@@ -186,7 +194,8 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
   const handleSendMessage = async (
     textToSend: string,
     actionType: 'chat' | 'summarize' = 'chat',
-    viaMode: 'text' | 'voice' = mode
+    viaMode: 'text' | 'voice' = mode,
+    btnKey = actionType === 'summarize' ? 'summarize-lesson' : 'send-chat'
   ) => {
     const clean = textToSend.trim();
     if (!clean || sending) return;
@@ -195,45 +204,54 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
     setInputText('');
     setSending(true);
 
-    try {
-      const userMsg = await saveChatMessage(userId, {
-        lessonId: activeLesson?.id || null,
-        role: 'user',
-        content: clean,
-        mode: viaMode,
-      });
-      setMessages((prev) => [...prev, userMsg]);
+    const normalizedLesson = activeLesson
+      ? { ...activeLesson, title: activeLessonTitle }
+      : null;
 
-      const { reply } = await sendBotChat({
-        message: clean,
-        lesson: activeLesson,
-        relatedFiles,
-        history: messages.map((m) => ({ role: m.role, content: m.content })),
-        botName: bot.botName,
-        mode: viaMode,
-        actionType,
-      });
+    await runAction(
+      btnKey,
+      async () => {
+        const userMsg = await saveChatMessage(userId, {
+          lessonId: activeLesson?.id || null,
+          role: 'user',
+          content: clean,
+          mode: viaMode,
+        });
+        setMessages((prev) => [...prev, userMsg]);
 
-      const botMsg = await saveChatMessage(userId, {
-        lessonId: activeLesson?.id || null,
-        role: 'assistant',
-        content: reply,
-        mode: viaMode,
-      });
-      setMessages((prev) => [...prev, botMsg]);
+        const { reply } = await sendBotChat({
+          message: clean,
+          lesson: normalizedLesson,
+          relatedFiles,
+          history: messages.map((m) => ({ role: m.role, content: m.content })),
+          botName: bot.botName,
+          mode: viaMode,
+          actionType,
+        });
 
-      if (viaMode === 'voice') {
-        playBotVoice(botMsg.id, reply);
+        const botMsg = await saveChatMessage(userId, {
+          lessonId: activeLesson?.id || null,
+          role: 'assistant',
+          content: reply,
+          mode: viaMode,
+        });
+        setMessages((prev) => [...prev, botMsg]);
+
+        if (viaMode === 'voice') {
+          playBotVoice(botMsg.id, reply);
+        }
+        return botMsg;
+      },
+      (err) => {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : 'تعذر التواصل مع البوت، حاول مرة أخرى.'
+        );
       }
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'تعذر التواصل مع البوت، حاول مرة أخرى.'
-      );
-    } finally {
-      setSending(false);
-    }
+    );
+
+    setSending(false);
   };
 
   const startVoiceCapture = () => {
@@ -321,7 +339,7 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
       stopVoiceCapture();
     }
     setVoiceTranscript('');
-    await handleSendMessage(clean, 'chat', 'voice');
+    await handleSendMessage(clean, 'chat', 'voice', 'send-voice');
   };
 
   const handleOpenFlashcards = async () => {
@@ -331,36 +349,48 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
     }
     setLoadingCards(true);
     setErrorMsg('');
-    try {
-      const { cards } = await generateFlashcards({
-        lesson: activeLesson,
-        relatedFiles,
-      });
-      setFlashcards(cards);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'تعذر إنشاء بطاقات المراجعة.'
-      );
-    } finally {
-      setLoadingCards(false);
-    }
+    const normalizedLesson = activeLesson
+      ? { ...activeLesson, title: activeLessonTitle }
+      : null;
+
+    await runAction(
+      'open-flashcards',
+      async () => {
+        const { cards } = await generateFlashcards({
+          lesson: normalizedLesson,
+          relatedFiles,
+        });
+        setFlashcards(cards);
+        return cards;
+      },
+      (err) => {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'تعذر إنشاء بطاقات المراجعة.'
+        );
+      }
+    );
+    setLoadingCards(false);
   };
+
+  const sendState = getState('send-chat');
+  const voiceSendState = getState('send-voice');
+  const summarizeState = getState('summarize-lesson');
+  const cardsState = getState('open-flashcards');
 
   return (
     <div className="flex flex-col gap-4 pb-24 md:pb-8">
-      {/* Top Bar inside Chat: Lesson Selector + [ كتابة | صوت ] Switcher */}
       <section className="rafiqi-card p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex items-center gap-3 flex-1 min-w-0">
           <img
             src={RAFIQI_LOGO_URL}
             alt="رفيقي"
             referrerPolicy="no-referrer"
-            className="w-12 h-12 rounded-2xl object-contain bg-white border border-[#AED6F1] shrink-0"
+            className="w-12 h-12 rounded-2xl object-contain bg-white border border-[#DCE8FF] shrink-0"
           />
           <div className="min-w-0 flex-1">
             <label
               htmlFor="chat-lesson-select"
-              className="block text-xs font-bold text-[#7C3AED] mb-1"
+              className="block text-xs font-bold text-[#8B3DFF] mb-1"
             >
               الدردشة مقيدة بمحتوى هذا الدرس فقط:
             </label>
@@ -369,11 +399,11 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
                 id="chat-lesson-select"
                 value={activeLesson?.id || ''}
                 onChange={(e) => onSelectLesson(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 bg-slate-50 text-[#0F1B4C] font-bold text-base focus:outline-none focus:ring-2 focus:ring-[#1E2BD6]"
+                className="w-full min-h-[44px] px-3 rounded-xl border border-[#DCE8FF] bg-[#DCE8FF]/35 text-[#1A1B4A] font-bold text-base focus:outline-none focus:ring-2 focus:ring-[#1E2AD3]"
               >
                 {lessons.map((l) => (
                   <option key={l.id} value={l.id}>
-                    {l.title} ({l.platform})
+                    {formatLessonDropdownLabel(l, files)}
                   </option>
                 ))}
               </select>
@@ -381,7 +411,7 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
               <button
                 type="button"
                 onClick={onOpenAddLesson}
-                className="min-h-[44px] px-4 rounded-xl bg-[#FFC107] text-[#0F1B4C] font-bold text-sm cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl rafiqi-btn-gold font-bold text-sm cursor-pointer"
               >
                 + أضف درسك الأول للبدء
               </button>
@@ -389,11 +419,10 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
           </div>
         </div>
 
-        {/* Mode Switcher: [ كتابة | صوت ] */}
         <div
           role="tablist"
           aria-label="وضع المحادثة"
-          className="grid grid-cols-2 gap-1.5 p-1.5 bg-[#AED6F1]/35 rounded-2xl shrink-0"
+          className="grid grid-cols-2 gap-1.5 p-1.5 bg-[#DCE8FF] rounded-2xl shrink-0"
         >
           <button
             type="button"
@@ -402,8 +431,8 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
             onClick={() => setMode('text')}
             className={`min-h-[46px] px-5 rounded-xl font-extrabold text-base flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
               mode === 'text'
-                ? 'bg-[#1E2BD6] text-white shadow-sm'
-                : 'text-[#0F1B4C]/80 hover:text-[#0F1B4C]'
+                ? 'rafiqi-btn-primary'
+                : 'text-[#1A1B4A]/80 hover:text-[#1A1B4A]'
             }`}
           >
             <Keyboard className="w-5 h-5" />
@@ -416,8 +445,8 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
             onClick={() => setMode('voice')}
             className={`min-h-[46px] px-5 rounded-xl font-extrabold text-base flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
               mode === 'voice'
-                ? 'bg-[#7C3AED] text-white shadow-sm'
-                : 'text-[#0F1B4C]/80 hover:text-[#0F1B4C]'
+                ? 'rafiqi-btn-violet'
+                : 'text-[#1A1B4A]/80 hover:text-[#1A1B4A]'
             }`}
           >
             <AudioLines className="w-5 h-5" />
@@ -427,30 +456,29 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
       </section>
 
       {errorMsg && (
-        <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-sm font-medium flex items-center gap-2.5">
-          <AlertCircle className="w-5 h-5 shrink-0 text-red-600" />
+        <div className="p-3.5 rounded-2xl bg-[#8B3DFF]/10 border border-[#8B3DFF]/30 text-[#1A1B4A] text-sm font-bold flex items-center gap-2.5">
+          <AlertCircle className="w-5 h-5 shrink-0 text-[#8B3DFF]" />
           <span>{errorMsg}</span>
         </div>
       )}
 
-      {/* Chat Messages Area */}
       <section className="rafiqi-card p-4 sm:p-6 min-h-[360px] max-h-[55vh] overflow-y-auto flex flex-col gap-4">
         {loadingHistory ? (
-          <div className="flex-1 flex items-center justify-center py-12 text-[#0F1B4C]/65 gap-2">
-            <Loader2 className="w-5 h-5 animate-spin text-[#1E2BD6]" />
+          <div className="flex-1 flex items-center justify-center py-12 text-[#1A1B4A]/65 gap-2">
+            <Loader2 className="w-5 h-5 animate-spin text-[#1E2AD3]" />
             <span>جاري تحميل محادثاتك...</span>
           </div>
         ) : messages.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center py-10 px-4">
-            <div className="w-16 h-16 rounded-2xl bg-[#AED6F1]/40 flex items-center justify-center mb-3">
-              <BookOpen className="w-8 h-8 text-[#1E2BD6]" />
+            <div className="w-16 h-16 rounded-2xl bg-[#DCE8FF] flex items-center justify-center mb-3">
+              <BookOpen className="w-8 h-8 text-[#1E2AD3]" />
             </div>
-            <h2 className="text-xl font-extrabold text-[#0F1B4C]">
+            <h2 className="text-xl font-extrabold text-[#1A1B4A]">
               {activeLesson
-                ? `أنا جاهز لشرح «${activeLesson.title}»`
+                ? `أنا جاهز لشرح «${activeLessonTitle}»`
                 : 'مرحباً بك في بوتي الشخصي!'}
             </h2>
-            <p className="text-base text-[#0F1B4C]/75 mt-1.5 max-w-md">
+            <p className="text-base text-[#1A1B4A]/75 mt-1.5 max-w-md">
               {activeLesson
                 ? 'اسألني أي سؤال عن هذا الدرس وسأجيبك من محتواه فقط، أو استخدم أزرار المراجعة بالأسفل.'
                 : 'أضف درساً أو ارفع صورة أو ملفاً من صفحتك الشخصية وسأساعدك في فهمه بالكامل.'}
@@ -467,8 +495,8 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
                 <div
                   className={`max-w-[88%] sm:max-w-[75%] rounded-3xl px-5 py-4 shadow-sm ${
                     isUser
-                      ? 'bg-[#1E2BD6] text-white rounded-tr-md'
-                      : 'bg-[#F8FAFC] border border-[#AED6F1]/70 text-[#0F1B4C] rounded-tl-md'
+                      ? 'bg-[#1E2AD3] text-white rounded-tr-md'
+                      : 'bg-[#DCE8FF]/45 border border-[#DCE8FF] text-[#1A1B4A] rounded-tl-md'
                   }`}
                 >
                   <p className="text-base leading-relaxed whitespace-pre-wrap">
@@ -476,7 +504,7 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
                   </p>
                   <div
                     className={`mt-2 flex items-center justify-between gap-3 text-xs ${
-                      isUser ? 'text-white/75' : 'text-[#0F1B4C]/55'
+                      isUser ? 'text-white/75' : 'text-[#1A1B4A]/55'
                     }`}
                   >
                     <span className="tabular-nums">
@@ -489,7 +517,7 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
                       <button
                         type="button"
                         onClick={() => playBotVoice(msg.id, msg.content)}
-                        className="min-h-[36px] px-2.5 rounded-xl bg-[#1E2BD6]/10 hover:bg-[#1E2BD6]/20 text-[#1E2BD6] font-bold flex items-center gap-1.5 cursor-pointer"
+                        className="min-h-[36px] px-2.5 rounded-xl bg-white hover:bg-[#1E2AD3] text-[#1E2AD3] hover:text-white font-bold flex items-center gap-1.5 cursor-pointer"
                       >
                         <Volume2 className="w-4 h-4" />
                         <span>
@@ -506,8 +534,8 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
 
         {sending && (
           <div className="flex justify-end">
-            <div className="rounded-3xl rounded-tl-md bg-[#F8FAFC] border border-[#AED6F1]/70 px-5 py-3.5 text-[#0F1B4C] flex items-center gap-2.5">
-              <Loader2 className="w-5 h-5 animate-spin text-[#7C3AED]" />
+            <div className="rounded-3xl rounded-tl-md bg-[#DCE8FF]/55 border border-[#DCE8FF] px-5 py-3.5 text-[#1A1B4A] flex items-center gap-2.5">
+              <Loader2 className="w-5 h-5 animate-spin text-[#8B3DFF]" />
               <span className="font-bold text-sm">رفيقي يقرأ الدرس ويجيب...</span>
             </div>
           </div>
@@ -515,13 +543,12 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
         <div ref={messagesEndRef} />
       </section>
 
-      {/* Input Area: Text Mode OR Voice Mode */}
       <section className="rafiqi-card p-3 sm:p-4">
         {mode === 'text' ? (
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              handleSendMessage(inputText, 'chat', 'text');
+              void handleSendMessage(inputText, 'chat', 'text', 'send-chat');
             }}
             className="flex items-center gap-2.5"
           >
@@ -531,27 +558,37 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
               onChange={(e) => setInputText(e.target.value)}
               placeholder={
                 activeLesson
-                  ? `اسأل رفيقي عن درس "${activeLesson.title}"...`
+                  ? `اسأل رفيقي عن درس "${activeLessonTitle}"...`
                   : 'اكتب سؤالك هنا...'
               }
-              className="flex-1 min-h-[54px] px-4 rounded-2xl bg-slate-50 border border-slate-200 text-[#0F1B4C] text-base focus:outline-none focus:ring-2 focus:ring-[#1E2BD6] focus:bg-white"
+              className="flex-1 min-h-[54px] px-4 rounded-2xl bg-[#DCE8FF]/30 border border-[#DCE8FF] text-[#1A1B4A] text-base focus:outline-none focus:ring-2 focus:ring-[#1E2AD3] focus:bg-white"
             />
             <button
               type="submit"
               disabled={sending || !inputText.trim()}
               aria-label="إرسال"
-              className="min-w-[56px] min-h-[54px] px-5 rounded-2xl rafiqi-btn-primary font-bold flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+              className={`min-w-[56px] min-h-[54px] px-5 rounded-2xl rafiqi-btn-primary font-bold flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer ${classForState(
+                sendState
+              )}`}
             >
-              <Send className="w-5 h-5" />
-              <span className="hidden sm:inline">إرسال</span>
+              {sendState === 'loading' ? (
+                <Loader2 className="w-5 h-5 animate-spin" />
+              ) : sendState === 'success' ? (
+                <Check className="w-5 h-5" />
+              ) : (
+                <Send className="w-5 h-5" />
+              )}
+              <span className="hidden sm:inline">
+                {sendState === 'loading' ? 'جارٍ...' : 'إرسال'}
+              </span>
             </button>
           </form>
         ) : (
           <div className="flex flex-col items-center justify-center py-3 gap-3.5">
             {(isRecording || voiceTranscript.trim()) && (
-              <div className="w-full rounded-2xl bg-slate-50 border border-[#7C3AED]/30 p-3.5 space-y-2.5">
+              <div className="w-full rounded-2xl bg-[#DCE8FF]/40 border border-[#8B3DFF]/30 p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-extrabold text-[#7C3AED]">
+                  <span className="text-xs font-extrabold text-[#8B3DFF]">
                     {isRecording
                       ? 'جاري الاستماع... نص ما تقوله:'
                       : 'نص ما قلته (راجعه قبل الإرسال):'}
@@ -560,7 +597,7 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
                     <button
                       type="button"
                       onClick={() => setVoiceTranscript('')}
-                      className="text-xs font-bold text-[#0F1B4C]/60 hover:text-red-600 cursor-pointer"
+                      className="text-xs font-bold text-[#1A1B4A]/60 hover:text-[#8B3DFF] cursor-pointer"
                     >
                       مسح
                     </button>
@@ -571,17 +608,28 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
                   value={voiceTranscript}
                   onChange={(e) => setVoiceTranscript(e.target.value)}
                   placeholder="تحدث بالعربية وسيظهر كلامك هنا..."
-                  className="w-full p-2.5 rounded-xl bg-white border border-slate-200 text-[#0F1B4C] text-base leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#7C3AED] resize-none"
+                  className="w-full p-2.5 rounded-xl bg-white border border-[#DCE8FF] text-[#1A1B4A] text-base leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#8B3DFF] resize-none"
                 />
                 {!isRecording && voiceTranscript.trim() && (
                   <button
                     type="button"
                     disabled={sending}
-                    onClick={handleSendVoiceTranscript}
-                    className="w-full min-h-[48px] px-5 rounded-xl rafiqi-btn-primary font-extrabold text-base flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                    onClick={() => void handleSendVoiceTranscript()}
+                    className={`w-full min-h-[48px] px-5 rounded-xl rafiqi-btn-primary font-extrabold text-base flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer ${classForState(
+                      voiceSendState
+                    )}`}
                   >
-                    <Send className="w-5 h-5" />
-                    <span>إرسال السؤال لرفيقي</span>
+                    {voiceSendState === 'loading' ? (
+                      <>
+                        <Loader2 className="w-5 h-5 animate-spin" />
+                        <span>جارٍ...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Send className="w-5 h-5" />
+                        <span>إرسال السؤال لرفيقي</span>
+                      </>
+                    )}
                   </button>
                 )}
               </div>
@@ -591,20 +639,20 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
               type="button"
               disabled={sending}
               onClick={isRecording ? stopVoiceCapture : startVoiceCapture}
-              className={`w-full sm:w-auto min-w-[240px] min-h-[64px] px-8 rounded-2xl font-extrabold text-lg flex items-center justify-center gap-3 shadow-md transition-transform active:scale-95 cursor-pointer ${
+              className={`w-full sm:w-auto min-w-[240px] min-h-[64px] px-8 rounded-2xl font-extrabold text-lg flex items-center justify-center gap-3 shadow-md cursor-pointer ${
                 isRecording
-                  ? 'bg-red-600 hover:bg-red-700 text-white'
-                  : 'bg-[#7C3AED] hover:bg-[#6D28D9] text-white'
+                  ? 'rafiqi-btn-navy'
+                  : 'rafiqi-btn-violet'
               }`}
             >
               {isRecording ? (
                 <>
-                  <Square className="w-6 h-6" />
+                  <Square className="w-6 h-6 text-[#FFC400]" />
                   <span>اضغط لإيقاف التسجيل</span>
                 </>
               ) : (
                 <>
-                  <Mic className="w-6 h-6 text-[#FFC107]" />
+                  <Mic className="w-6 h-6 text-[#FFC400]" />
                   <span>
                     {voiceTranscript.trim()
                       ? 'تسجيل صوت جديد'
@@ -613,33 +661,47 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
                 </>
               )}
             </button>
-            <p className="text-sm text-[#0F1B4C]/70 text-center">
+            <p className="text-sm text-[#1A1B4A]/70 text-center">
               سيرد عليك رفيقي صوتياً ونصياً من محتوى الدرس فقط
             </p>
           </div>
         )}
       </section>
 
-      {/* 4 Action Buttons Below Chat */}
       <section aria-label="أدوات التعلم السريعة">
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <button
             type="button"
             disabled={sending || !activeLesson}
             onClick={() =>
-              handleSendMessage('لخص لي هذا الدرس بشكل مرتب وواضح.', 'summarize')
+              void handleSendMessage(
+                'لخص لي هذا الدرس بشكل مرتب وواضح.',
+                'summarize',
+                'text',
+                'summarize-lesson'
+              )
             }
-            className="min-h-[56px] px-4 py-3 rounded-2xl bg-white hover:bg-[#AED6F1]/30 text-[#0F1B4C] font-extrabold text-sm sm:text-base shadow-sm border border-white flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+            className={`min-h-[56px] px-4 py-3 rounded-2xl bg-white hover:bg-[#DCE8FF]/60 text-[#1A1B4A] font-extrabold text-sm sm:text-base shadow-sm border border-[#1A1B4A]/10 flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer ${classForState(
+              summarizeState
+            )}`}
           >
-            <FileText className="w-5 h-5 text-[#1E2BD6] shrink-0" />
-            <span className="whitespace-nowrap">لخص الدرس</span>
+            {summarizeState === 'loading' ? (
+              <Loader2 className="w-5 h-5 animate-spin shrink-0 text-[#1E2AD3]" />
+            ) : summarizeState === 'success' ? (
+              <Check className="w-5 h-5 shrink-0" />
+            ) : (
+              <FileText className="w-5 h-5 text-[#1E2AD3] shrink-0" />
+            )}
+            <span className="whitespace-nowrap">
+              {summarizeState === 'loading' ? 'جارٍ...' : 'لخص الدرس'}
+            </span>
           </button>
 
           <button
             type="button"
             disabled={!activeLesson}
             onClick={() => onNavigate('quiz', activeLesson?.id)}
-            className="min-h-[56px] px-4 py-3 rounded-2xl bg-[#FFC107] hover:bg-[#F5B500] text-[#0F1B4C] font-extrabold text-sm sm:text-base shadow-sm flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+            className="min-h-[56px] px-4 py-3 rounded-2xl rafiqi-btn-gold font-extrabold text-sm sm:text-base shadow-sm flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
           >
             <ClipboardCheck className="w-5 h-5 shrink-0" />
             <span className="whitespace-nowrap">اختبرني بـ 5 أسئلة</span>
@@ -648,23 +710,29 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
           <button
             type="button"
             disabled={loadingCards || !activeLesson}
-            onClick={handleOpenFlashcards}
-            className="min-h-[56px] px-4 py-3 rounded-2xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-extrabold text-sm sm:text-base shadow-sm flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+            onClick={() => void handleOpenFlashcards()}
+            className={`min-h-[56px] px-4 py-3 rounded-2xl rafiqi-btn-violet font-extrabold text-sm sm:text-base shadow-sm flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer ${classForState(
+              cardsState
+            )}`}
           >
-            {loadingCards ? (
+            {cardsState === 'loading' || loadingCards ? (
               <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+            ) : cardsState === 'success' ? (
+              <Check className="w-5 h-5 shrink-0" />
             ) : (
-              <Layers className="w-5 h-5 text-[#FFC107] shrink-0" />
+              <Layers className="w-5 h-5 text-[#FFC400] shrink-0" />
             )}
-            <span className="whitespace-nowrap">بطاقات مراجعة</span>
+            <span className="whitespace-nowrap">
+              {cardsState === 'loading' ? 'جارٍ...' : 'بطاقات مراجعة'}
+            </span>
           </button>
 
           <button
             type="button"
             onClick={() => onNavigate('study-plan')}
-            className="min-h-[56px] px-4 py-3 rounded-2xl bg-[#1E2BD6] hover:bg-[#1723B5] text-white font-extrabold text-sm sm:text-base shadow-sm flex items-center justify-center gap-2 cursor-pointer"
+            className="min-h-[56px] px-4 py-3 rounded-2xl rafiqi-btn-primary font-extrabold text-sm sm:text-base shadow-sm flex items-center justify-center gap-2 cursor-pointer"
           >
-            <CalendarDays className="w-5 h-5 text-[#FFC107] shrink-0" />
+            <CalendarDays className="w-5 h-5 text-[#FFC400] shrink-0" />
             <span className="whitespace-nowrap">خطة أسبوعية</span>
           </button>
         </div>
@@ -672,7 +740,7 @@ export const BotChatPage: React.FC<BotChatPageProps> = ({
 
       {flashcards && (
         <FlashcardsModal
-          lessonTitle={activeLesson?.title || 'الدرس الحالي'}
+          lessonTitle={activeLessonTitle || 'الدرس الحالي'}
           cards={flashcards}
           onClose={() => setFlashcards(null)}
         />

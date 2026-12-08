@@ -19,8 +19,12 @@ import type {
   PlatformStore,
   StoredBot,
   StoredChallengeRoom,
+  StoredFamilyInvite,
+  StoredHeroState,
   StoredStudentMemory,
   StoredStudentProfile,
+  StoredStudyAlarm,
+  StoredTeacherExam,
   StudentDirectoryRecord,
 } from './serverStore.ts';
 import {
@@ -106,18 +110,124 @@ function broadcastChallengeRoom(room: StoredChallengeRoom): void {
   }
 }
 
-function inferSubjectFromTitle(title: string): string {
-  const t = title.trim();
-  if (/فيزياء|حركة|طاقة|كهرباء|مغناطيس|ضوء/.test(t)) return 'الفيزياء';
-  if (/كيمياء|ذرة|تفاعل|عنصر|محلول|حمض/.test(t)) return 'الكيمياء';
-  if (/أحياء|خلية|جسم|نبات|وراثة|دم/.test(t)) return 'الأحياء';
-  if (/علوم|تجربة|كون|طبيعة/.test(t)) return 'العلوم';
-  if (/رياضيات|جبر|هندسة|تفاضل|تكامل|معادلة|حساب|نسبة/.test(t)) return 'الرياضيات';
-  if (/عربي|نحو|صرف|بلاغة|إعراب|أدب|شعر/.test(t)) return 'اللغة العربية';
-  if (/إنجليزي|english|grammar|vocabulary/i.test(t)) return 'اللغة الإنجليزية';
-  if (/تاريخ|جغرافيا|اجتماعيات|حضارة|خريطة/.test(t)) return 'الدراسات الاجتماعية';
-  if (/حاسوب|برمجة|خوارزمية|شبكة|بيانات/.test(t)) return 'الحاسوب والبرمجة';
-  return t.split(/[\s\-:،]+/).slice(0, 2).join(' ') || 'مواد عامة';
+const PLACEHOLDER_LESSON_TITLES = new Set([
+  '',
+  'درس',
+  'درس عام',
+  'درس بدون عنوان',
+  'درس من الاختبارات',
+  'اختبار درس',
+  'اختبار',
+  'مراجعة سريعة',
+  'جلسة مذاكرة حية',
+  'امتحان شفوي',
+  'خريطة الدرس',
+  'عام',
+  'general',
+  'lesson',
+]);
+
+function isPlaceholderLessonTitle(raw?: string | null): boolean {
+  const clean = (raw || '').trim().replace(/^[\s\-:،]+|[\s\-:،]+$/g, '');
+  if (!clean || clean.length < 2) return true;
+  if (PLACEHOLDER_LESSON_TITLES.has(clean.toLowerCase())) return true;
+  if (/^درس\s*(من\s*الاختبارات|عام|جديد|\d*)$/i.test(clean)) return true;
+  return false;
+}
+
+function stripLeadingDarsWord(title: string): string {
+  const clean = title.trim();
+  const stripped = clean.replace(/^درس\s+/i, '').trim();
+  return stripped || clean;
+}
+
+function extractFirstMeaningfulLine(raw?: string | null): string {
+  if (!raw) return '';
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .replace(/[*#_`~>•]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+    )
+    .filter((line) => line.length >= 3 && !isPlaceholderLessonTitle(line));
+  if (lines.length === 0) return '';
+  const first = lines[0];
+  if (first.length <= 55) return first;
+  const shortened = first.slice(0, 55);
+  const lastSpace = shortened.lastIndexOf(' ');
+  return (lastSpace > 20 ? shortened.slice(0, lastSpace) : shortened).trim();
+}
+
+function resolveRealLessonTitle(
+  lesson: {
+    id: string;
+    title?: string;
+    subject?: string;
+    summary?: string;
+    content?: string;
+    platform?: string;
+  },
+  userFiles: Array<{
+    lessonId?: string | null;
+    fileName?: string;
+    summary?: string;
+    extractedText?: string;
+  }> = []
+): string {
+  const rawTitle = (lesson.title || '').trim();
+  if (!isPlaceholderLessonTitle(rawTitle)) {
+    return rawTitle;
+  }
+
+  const linkedFile = userFiles.find((f) => f.lessonId === lesson.id);
+  const fromContent =
+    extractFirstMeaningfulLine(lesson.summary) ||
+    extractFirstMeaningfulLine(lesson.content) ||
+    extractFirstMeaningfulLine(linkedFile?.summary) ||
+    extractFirstMeaningfulLine(linkedFile?.extractedText);
+  if (fromContent) {
+    return fromContent;
+  }
+
+  if (linkedFile?.fileName) {
+    const cleanFile = linkedFile.fileName.replace(/\.[^/.]+$/, '').trim();
+    if (!isPlaceholderLessonTitle(cleanFile)) {
+      return cleanFile;
+    }
+  }
+
+  return lesson.platform && !isPlaceholderLessonTitle(lesson.platform)
+    ? `محتوى من ${lesson.platform}`
+    : 'محتوى دراسي محفوظ';
+}
+
+function normalizeLessonForClient<
+  T extends {
+    id: string;
+    title?: string;
+    subject?: string;
+    summary?: string;
+    content?: string;
+    platform?: string;
+  },
+>(
+  lesson: T,
+  userFiles: Array<{
+    lessonId?: string | null;
+    fileName?: string;
+    summary?: string;
+    extractedText?: string;
+  }>
+): T & { title: string; subject: string } {
+  const realTitle = resolveRealLessonTitle(lesson, userFiles);
+  const explicitSubject = (lesson.subject || '').trim();
+  return {
+    ...lesson,
+    title: realTitle,
+    subject: explicitSubject,
+  };
 }
 
 function ensureStudentMemoryRecord(
@@ -151,11 +261,30 @@ function recordMemoryActivity(
   mem.lastStudiedAt = now;
   mem.updatedAt = now;
 
-  const key = input.lessonId || input.lessonTitle || 'general';
+  const userFiles = store.studentFiles.filter((f) => f.userId === userId);
+  const matchedLesson = input.lessonId
+    ? store.studentLessons.find(
+        (l) => l.userId === userId && l.id === input.lessonId
+      )
+    : store.studentLessons.find(
+        (l) =>
+          l.userId === userId &&
+          l.title.trim().toLowerCase() === input.lessonTitle.trim().toLowerCase()
+      );
+
+  const realTitle = matchedLesson
+    ? resolveRealLessonTitle(matchedLesson, userFiles)
+    : !isPlaceholderLessonTitle(input.lessonTitle)
+      ? input.lessonTitle.trim()
+      : 'محتوى دراسي';
+
+  const key = matchedLesson?.id || input.lessonId || `title:${realTitle.toLowerCase()}`;
+  const subject = (matchedLesson?.subject || '').trim();
+
   const existing = mem.lessonStats[key] || {
     lessonId: key,
-    lessonTitle: input.lessonTitle || 'درس عام',
-    subject: inferSubjectFromTitle(input.lessonTitle || ''),
+    lessonTitle: realTitle,
+    subject,
     mistakesCount: 0,
     attemptsCount: 0,
     totalCorrect: 0,
@@ -165,8 +294,8 @@ function recordMemoryActivity(
     lastReviewedAt: now,
   };
 
-  existing.lessonTitle = input.lessonTitle || existing.lessonTitle;
-  existing.subject = inferSubjectFromTitle(existing.lessonTitle);
+  existing.lessonTitle = realTitle;
+  existing.subject = subject;
   existing.lastReviewedAt = now;
 
   if (!input.reviewedOnly && input.totalCount > 0) {
@@ -185,41 +314,160 @@ function recordMemoryActivity(
 
 function buildStudentMemoryView(store: PlatformStore, userId: string) {
   const mem = store.studentMemories[userId];
-  const userLessons = store.studentLessons.filter((l) => l.userId === userId);
+  const userFiles = store.studentFiles.filter((f) => f.userId === userId);
+  const userLessons = store.studentLessons
+    .filter((l) => l.userId === userId)
+    .map((l) => normalizeLessonForClient(l, userFiles));
   const userQuizzes = store.studentQuizzes.filter((q) => q.userId === userId);
 
-  const statsMap = new Map<
-    string,
-    {
-      lessonId: string;
-      lessonTitle: string;
-      subject: string;
-      mistakesCount: number;
-      attemptsCount: number;
-      totalCorrect: number;
-      totalQuestions: number;
-      lastScoreLabel: string;
-      lastAttemptAt: string;
-      lastReviewedAt: string;
+  const lessonById = new Map(userLessons.map((l) => [l.id, l]));
+  const lessonByNormTitle = new Map(
+    userLessons.map((l) => [l.title.trim().toLowerCase(), l])
+  );
+
+  type StatEntry = {
+    lessonId: string;
+    lessonTitle: string;
+    subject: string;
+    mistakesCount: number;
+    attemptsCount: number;
+    totalCorrect: number;
+    totalQuestions: number;
+    lastScoreLabel: string;
+    lastAttemptAt: string;
+    lastReviewedAt: string;
+  };
+
+  const statsMap = new Map<string, StatEntry>();
+
+  const upsertMergedStat = (
+    canonicalKey: string,
+    incoming: StatEntry,
+    preferIncomingTimestamp = false
+  ) => {
+    const prev = statsMap.get(canonicalKey);
+    if (!prev) {
+      statsMap.set(canonicalKey, incoming);
+      return;
     }
-  >();
+    const prevTs = new Date(prev.lastAttemptAt).getTime();
+    const incTs = new Date(incoming.lastAttemptAt).getTime();
+    const isIncomingNewer = incTs >= prevTs;
+    statsMap.set(canonicalKey, {
+      lessonId: prev.lessonId,
+      lessonTitle: isPlaceholderLessonTitle(prev.lessonTitle)
+        ? incoming.lessonTitle
+        : prev.lessonTitle,
+      subject: prev.subject || incoming.subject,
+      mistakesCount: prev.mistakesCount + incoming.mistakesCount,
+      attemptsCount: prev.attemptsCount + incoming.attemptsCount,
+      totalCorrect: prev.totalCorrect + incoming.totalCorrect,
+      totalQuestions: prev.totalQuestions + incoming.totalQuestions,
+      lastScoreLabel:
+        preferIncomingTimestamp && isIncomingNewer
+          ? incoming.lastScoreLabel
+          : isIncomingNewer
+            ? incoming.lastScoreLabel
+            : prev.lastScoreLabel,
+      lastAttemptAt: isIncomingNewer ? incoming.lastAttemptAt : prev.lastAttemptAt,
+      lastReviewedAt:
+        new Date(incoming.lastReviewedAt).getTime() >=
+        new Date(prev.lastReviewedAt).getTime()
+          ? incoming.lastReviewedAt
+          : prev.lastReviewedAt,
+    });
+  };
 
   if (mem?.lessonStats) {
     for (const [k, v] of Object.entries(mem.lessonStats)) {
-      statsMap.set(k, { ...v });
+      const matchedLesson =
+        lessonById.get(v.lessonId) ||
+        lessonById.get(k) ||
+        lessonByNormTitle.get((v.lessonTitle || '').trim().toLowerCase());
+
+      let resolvedTitle = matchedLesson
+        ? matchedLesson.title
+        : !isPlaceholderLessonTitle(v.lessonTitle)
+          ? v.lessonTitle.trim()
+          : '';
+
+      if (!resolvedTitle) {
+        const linkedQuiz = userQuizzes.find(
+          (q) => q.lessonId === v.lessonId || q.id === v.lessonId
+        );
+        const qTopic = extractFirstMeaningfulLine(
+          linkedQuiz?.questions?.[0]?.question
+        );
+        resolvedTitle = qTopic || userLessons[0]?.title || '';
+      }
+
+      if (!resolvedTitle) continue;
+
+      const resolvedLessonId = matchedLesson?.id || v.lessonId || k;
+      const canonicalKey = matchedLesson
+        ? `lesson:${matchedLesson.id}`
+        : `title:${resolvedTitle.toLowerCase()}`;
+      const subject = matchedLesson ? (matchedLesson.subject || '').trim() : '';
+
+      upsertMergedStat(canonicalKey, {
+        lessonId: resolvedLessonId,
+        lessonTitle: resolvedTitle,
+        subject,
+        mistakesCount: v.mistakesCount || 0,
+        attemptsCount: v.attemptsCount || 0,
+        totalCorrect: v.totalCorrect || 0,
+        totalQuestions: v.totalQuestions || 0,
+        lastScoreLabel: v.lastScoreLabel || '0/0',
+        lastAttemptAt: v.lastAttemptAt,
+        lastReviewedAt: v.lastReviewedAt,
+      });
     }
   }
 
-  // Merge quiz history if not already counted in memory stats
+  // Merge quiz history (deduplicated strictly by real lesson ID or real lesson title)
   for (const q of userQuizzes) {
-    const key = q.lessonId || q.lessonTitle || q.id;
-    if (!statsMap.has(key)) {
-      const title = q.lessonTitle || 'درس من الاختبارات';
-      const mistakes = Math.max(0, q.totalQuestions - q.score);
-      statsMap.set(key, {
-        lessonId: key,
-        lessonTitle: title,
-        subject: inferSubjectFromTitle(title),
+    const matchedLesson =
+      (q.lessonId ? lessonById.get(q.lessonId) : undefined) ||
+      (!isPlaceholderLessonTitle(q.lessonTitle)
+        ? lessonByNormTitle.get((q.lessonTitle || '').trim().toLowerCase())
+        : undefined);
+
+    if (matchedLesson && mem?.lessonStats?.[matchedLesson.id]) {
+      // Already accounted for inside mem.lessonStats
+      continue;
+    }
+
+    let realTitle = matchedLesson?.title || '';
+    if (!realTitle && !isPlaceholderLessonTitle(q.lessonTitle)) {
+      realTitle = (q.lessonTitle || '').trim();
+    }
+    if (!realTitle) {
+      const fromQuestion = extractFirstMeaningfulLine(
+        q.questions?.[0]?.question
+      );
+      realTitle = fromQuestion || userLessons[0]?.title || 'محتوى تدريبي عام';
+    }
+
+    const canonicalKey = matchedLesson
+      ? `lesson:${matchedLesson.id}`
+      : `title:${realTitle.toLowerCase()}`;
+    const subject = matchedLesson ? (matchedLesson.subject || '').trim() : '';
+    const mistakes = Math.max(0, q.totalQuestions - q.score);
+
+    // Avoid double-counting if already populated from another entry with same key via mem.lessonStats
+    if (statsMap.has(canonicalKey) && mem?.lessonStats) {
+      const existingStat = statsMap.get(canonicalKey)!;
+      if (existingStat.attemptsCount > 0) {
+        continue;
+      }
+    }
+
+    upsertMergedStat(
+      canonicalKey,
+      {
+        lessonId: matchedLesson?.id || q.lessonId || canonicalKey,
+        lessonTitle: realTitle,
+        subject,
         mistakesCount: mistakes,
         attemptsCount: 1,
         totalCorrect: q.score,
@@ -227,33 +475,55 @@ function buildStudentMemoryView(store: PlatformStore, userId: string) {
         lastScoreLabel: `${q.score}/${q.totalQuestions}`,
         lastAttemptAt: q.createdAt,
         lastReviewedAt: q.createdAt,
-      });
-    }
+      },
+      true
+    );
   }
 
   const allStats = Array.from(statsMap.values());
   const subjectBuckets = new Map<
     string,
-    { correct: number; total: number; mistakes: number; attempts: number }
+    {
+      correct: number;
+      total: number;
+      mistakes: number;
+      attempts: number;
+      weakestLessonId: string;
+      weakestLessonTitle: string;
+      weakestAccuracy: number;
+    }
   >();
+
   for (const st of allStats) {
     if (st.totalQuestions <= 0) continue;
-    const b = subjectBuckets.get(st.subject) || {
+    const bucketKey = (st.subject || '').trim() || st.lessonTitle;
+    const stAcc = Math.round((st.totalCorrect / st.totalQuestions) * 100);
+    const b = subjectBuckets.get(bucketKey) || {
       correct: 0,
       total: 0,
       mistakes: 0,
       attempts: 0,
+      weakestLessonId: st.lessonId,
+      weakestLessonTitle: st.lessonTitle,
+      weakestAccuracy: stAcc,
     };
     b.correct += st.totalCorrect;
     b.total += st.totalQuestions;
     b.mistakes += st.mistakesCount;
     b.attempts += st.attemptsCount;
-    subjectBuckets.set(st.subject, b);
+    if (stAcc <= b.weakestAccuracy) {
+      b.weakestAccuracy = stAcc;
+      b.weakestLessonId = st.lessonId;
+      b.weakestLessonTitle = st.lessonTitle;
+    }
+    subjectBuckets.set(bucketKey, b);
   }
 
   const weakSubjects = Array.from(subjectBuckets.entries())
     .map(([subject, b]) => ({
       subject,
+      lessonId: b.weakestLessonId,
+      lessonTitle: stripLeadingDarsWord(b.weakestLessonTitle),
       accuracyPercent: b.total > 0 ? Math.round((b.correct / b.total) * 100) : 100,
       mistakesCount: b.mistakes,
       attemptsCount: b.attempts,
@@ -269,6 +539,7 @@ function buildStudentMemoryView(store: PlatformStore, userId: string) {
     .map((st) => ({
       lessonId: st.lessonId,
       lessonTitle: st.lessonTitle,
+      subject: st.subject,
       mistakesCount: st.mistakesCount,
       attemptsCount: st.attemptsCount,
       lastScoreLabel: st.lastScoreLabel,
@@ -278,7 +549,9 @@ function buildStudentMemoryView(store: PlatformStore, userId: string) {
   const nowMs = Date.now();
   const alerts = userLessons
     .map((lesson) => {
-      const st = statsMap.get(lesson.id);
+      const st =
+        statsMap.get(`lesson:${lesson.id}`) ||
+        statsMap.get(`title:${lesson.title.toLowerCase()}`);
       const refIso = st?.lastReviewedAt || lesson.createdAt;
       const daysSince = Math.max(
         0,
@@ -288,22 +561,20 @@ function buildStudentMemoryView(store: PlatformStore, userId: string) {
       const daysUntilForget = Math.max(0, baseInterval - daysSince);
       const timeLabel =
         daysUntilForget === 0
-          ? 'قريباً جداً'
+          ? 'اليوم'
           : daysUntilForget === 1
             ? 'بعد يوم واحد'
             : daysUntilForget === 2
               ? 'بعد يومين'
               : `بعد ${daysUntilForget} أيام`;
 
+      const displayLessonName = stripLeadingDarsWord(lesson.title);
       return {
         lessonId: lesson.id,
         lessonTitle: lesson.title,
         daysUntilForget,
         daysSinceReview: daysSince,
-        message:
-          daysUntilForget === 0
-            ? `انت على وشك نسيان درس ${lesson.title}، راجعه الآن`
-            : `انت بتنسى درس ${lesson.title} ${timeLabel}، راجعه الآن`,
+        message: `انت بتنسى درس ${displayLessonName} ${timeLabel}، راجعه الآن`,
       };
     })
     .sort((a, b) => a.daysUntilForget - b.daysUntilForget)
@@ -1095,19 +1366,20 @@ export function createExpressApiApp(): Express {
         }
       }
 
-      const lessons = store.studentLessons
-        .filter((l) => l.userId === userId)
-        .sort(
-          (a, b) =>
-            new Date(b.publishedAt || b.createdAt).getTime() -
-            new Date(a.publishedAt || a.createdAt).getTime()
-        );
       const files = store.studentFiles
         .filter((f) => f.userId === userId)
         .sort(
           (a, b) =>
             new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
         );
+      const lessons = store.studentLessons
+        .filter((l) => l.userId === userId)
+        .sort(
+          (a, b) =>
+            new Date(b.publishedAt || b.createdAt).getTime() -
+            new Date(a.publishedAt || a.createdAt).getTime()
+        )
+        .map((l) => normalizeLessonForClient(l, files));
       const quizzes = store.studentQuizzes
         .filter((q) => q.userId === userId)
         .sort(
@@ -1196,13 +1468,15 @@ export function createExpressApiApp(): Express {
     (req: AuthenticatedRequest, res: Response) => {
       const store = loadStore();
       const userId = req.userId!;
+      const userFiles = store.studentFiles.filter((f) => f.userId === userId);
       const lessons = store.studentLessons
         .filter((l) => l.userId === userId)
         .sort(
           (a, b) =>
             new Date(b.publishedAt || b.createdAt).getTime() -
             new Date(a.publishedAt || a.createdAt).getTime()
-        );
+        )
+        .map((l) => normalizeLessonForClient(l, userFiles));
       res.json({ lessons });
     }
   );
@@ -1211,22 +1485,44 @@ export function createExpressApiApp(): Express {
     '/api/student-data/lessons',
     requireAuth,
     handleAsync(async (req: AuthenticatedRequest, res: Response) => {
-      const { title, videoUrl, platform, author, summary, content, publishedAt } =
-        req.body as {
-          title: string;
-          videoUrl: string;
-          platform: string;
-          author?: string;
-          summary: string;
-          content: string;
-          publishedAt?: string;
-        };
+      const {
+        title,
+        subject,
+        videoUrl,
+        platform,
+        author,
+        summary,
+        content,
+        publishedAt,
+      } = req.body as {
+        title: string;
+        subject?: string;
+        videoUrl: string;
+        platform: string;
+        author?: string;
+        summary: string;
+        content: string;
+        publishedAt?: string;
+      };
+
+      const cleanTitle = (title || '').trim();
+      const cleanSubject = (subject || '').trim();
+      if (!cleanTitle || !cleanSubject) {
+        res.status(400).json({
+          error: 'يرجى إدخال عنوان الدرس واسم المادة قبل الحفظ.',
+        });
+        return;
+      }
 
       const now = new Date().toISOString();
+      const store = loadStore();
+      const userFiles = store.studentFiles.filter((f) => f.userId === req.userId!);
+      const lessonId = crypto.randomUUID();
       const lesson = {
-        id: crypto.randomUUID(),
+        id: lessonId,
         userId: req.userId!,
-        title: title || 'درس بدون عنوان',
+        title: cleanTitle,
+        subject: cleanSubject,
         videoUrl: videoUrl || '',
         platform: platform || 'منصة تعليمية',
         author: author || '',
@@ -1235,11 +1531,84 @@ export function createExpressApiApp(): Express {
         publishedAt: publishedAt || now,
         createdAt: now,
       };
-      const store = loadStore();
       await safeCloudSync(() => syncLesson(lesson));
       store.studentLessons.unshift(lesson);
       saveStore(store);
-      res.json({ lesson });
+      res.json({ lesson: normalizeLessonForClient(lesson, userFiles) });
+    })
+  );
+
+  app.put(
+    '/api/student-data/lessons/:id',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const id = String(req.params.id || '');
+      const { title, subject } = req.body as {
+        title?: string;
+        subject?: string;
+      };
+
+      const cleanTitle = (title || '').trim();
+      const cleanSubject = (subject || '').trim();
+      if (!cleanTitle || !cleanSubject) {
+        res.status(400).json({
+          error: 'يرجى إدخال عنوان الدرس واسم المادة قبل حفظ التعديل.',
+        });
+        return;
+      }
+
+      const store = loadStore();
+      const userId = req.userId!;
+      const idx = store.studentLessons.findIndex(
+        (l) => l.id === id && l.userId === userId
+      );
+      if (idx === -1) {
+        res.status(404).json({ error: 'الدرس غير موجود.' });
+        return;
+      }
+
+      const updatedLesson = {
+        ...store.studentLessons[idx],
+        title: cleanTitle,
+        subject: cleanSubject,
+      };
+
+      await safeCloudSync(() => syncLesson(updatedLesson));
+      store.studentLessons[idx] = updatedLesson;
+
+      // Propagate updated title & subject across memory, quizzes, and study alarm sessions
+      const mem = store.studentMemories[userId];
+      if (mem?.lessonStats?.[id]) {
+        mem.lessonStats[id] = {
+          ...mem.lessonStats[id],
+          lessonTitle: cleanTitle,
+          subject: cleanSubject,
+        };
+        mem.updatedAt = new Date().toISOString();
+        await safeCloudSync(() => syncStudentMemory(mem));
+      }
+
+      for (const q of store.studentQuizzes) {
+        if (q.userId === userId && q.lessonId === id) {
+          q.lessonTitle = cleanTitle;
+        }
+      }
+
+      const alarm = store.studyAlarms[userId];
+      if (alarm?.sessions) {
+        for (const sess of alarm.sessions) {
+          if (sess.lessonId === id) {
+            sess.lessonTitle = cleanTitle;
+          }
+        }
+      }
+
+      saveStore(store);
+      const userFiles = store.studentFiles.filter((f) => f.userId === userId);
+      res.json({
+        lesson: normalizeLessonForClient(updatedLesson, userFiles),
+        memory: buildStudentMemoryView(store, userId),
+      });
     })
   );
 
@@ -1248,13 +1617,34 @@ export function createExpressApiApp(): Express {
     requireAuth,
     handleAsync(async (req: AuthenticatedRequest, res: Response) => {
       const id = String(req.params.id || '');
+      const userId = req.userId!;
       const store = loadStore();
-      await safeCloudSync(() => removeLessonFromSupabase(id, req.userId!));
+      await safeCloudSync(() => removeLessonFromSupabase(id, userId));
       store.studentLessons = store.studentLessons.filter(
-        (l) => !(l.id === id && l.userId === req.userId)
+        (l) => !(l.id === id && l.userId === userId)
       );
+
+      // Clean references in memory, hero cities, and alarm selection
+      const mem = store.studentMemories[userId];
+      if (mem?.lessonStats?.[id]) {
+        delete mem.lessonStats[id];
+        mem.updatedAt = new Date().toISOString();
+        await safeCloudSync(() => syncStudentMemory(mem));
+      }
+
+      if (store.heroStates[userId]?.cityStats?.[id]) {
+        delete store.heroStates[userId].cityStats[id];
+      }
+
+      if (store.studyAlarms[userId]?.lessonId === id) {
+        store.studyAlarms[userId].lessonId = null;
+      }
+
       saveStore(store);
-      res.json({ ok: true });
+      res.json({
+        ok: true,
+        memory: buildStudentMemoryView(store, userId),
+      });
     })
   );
 
@@ -3879,15 +4269,46 @@ ${lesson?.content || lesson?.summary || topic || challengeTitle}
       };
 
       const store = loadStore();
-      const matchedLesson = store.studentLessons.find(
-        (l) => l.userId === req.userId && l.id === lessonId
+      const userFiles = store.studentFiles.filter((f) => f.userId === req.userId);
+      const userLessons = store.studentLessons.filter(
+        (l) => l.userId === req.userId
       );
-      const title = matchedLesson?.title || lessonTitle || 'مراجعة سريعة';
+      const cleanRequestedTitle = (lessonTitle || '').trim().toLowerCase();
+      const matchedLessonRaw =
+        userLessons.find((l) => l.id === lessonId) ||
+        (cleanRequestedTitle
+          ? userLessons.find(
+              (l) =>
+                resolveRealLessonTitle(l, userFiles).toLowerCase() ===
+                  cleanRequestedTitle ||
+                l.title.trim().toLowerCase() === cleanRequestedTitle
+            )
+          : undefined);
+
+      const matchedLesson = matchedLessonRaw
+        ? normalizeLessonForClient(matchedLessonRaw, userFiles)
+        : null;
+      const relatedFileContent = matchedLesson
+        ? userFiles
+            .filter((f) => f.lessonId === matchedLesson.id)
+            .map((f) => `${f.fileName}: ${f.extractedText || f.summary || ''}`)
+            .join('\n')
+        : '';
+
+      const title =
+        matchedLesson?.title ||
+        (!isPlaceholderLessonTitle(lessonTitle)
+          ? (lessonTitle || '').trim()
+          : 'مراجعة درس');
       const content =
-        matchedLesson?.content ||
-        matchedLesson?.summary ||
-        lessonContent ||
-        title;
+        [
+          matchedLesson?.content,
+          matchedLesson?.summary,
+          relatedFileContent,
+          lessonContent,
+        ]
+          .filter(Boolean)
+          .join('\n') || title;
 
       if (!process.env.GEMINI_API_KEY) {
         res.status(503).json({
@@ -3908,66 +4329,1198 @@ ${content}
 - "quickCheckAnswer": إجابته النموذجية المختصرة
 - "encouragement": رسالة تشجيعية دافئة للطالب`;
 
-      const response = await generateWithRetry({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              lessonTitle: { type: Type.STRING },
-              keyPoints: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
+      try {
+        const response = await generateWithRetry({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                lessonTitle: { type: Type.STRING },
+                keyPoints: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                quickCheckQuestion: { type: Type.STRING },
+                quickCheckAnswer: { type: Type.STRING },
+                encouragement: { type: Type.STRING },
               },
-              quickCheckQuestion: { type: Type.STRING },
-              quickCheckAnswer: { type: Type.STRING },
-              encouragement: { type: Type.STRING },
+              required: [
+                'lessonTitle',
+                'keyPoints',
+                'quickCheckQuestion',
+                'quickCheckAnswer',
+                'encouragement',
+              ],
             },
-            required: [
-              'lessonTitle',
-              'keyPoints',
-              'quickCheckQuestion',
-              'quickCheckAnswer',
-              'encouragement',
-            ],
           },
-        },
-      });
+        });
 
-      const parsed = parseJsonClean<{
-        lessonTitle?: string;
-        keyPoints?: string[];
-        quickCheckQuestion?: string;
-        quickCheckAnswer?: string;
-        encouragement?: string;
-      }>(response.text, {});
+        const parsed = parseJsonClean<{
+          lessonTitle?: string;
+          keyPoints?: string[];
+          quickCheckQuestion?: string;
+          quickCheckAnswer?: string;
+          encouragement?: string;
+        }>(response.text, {});
 
-      const mem = recordMemoryActivity(store, req.userId!, {
-        lessonId: matchedLesson?.id || lessonId || null,
-        lessonTitle: title,
-        correctCount: 0,
-        totalCount: 0,
-        reviewedOnly: true,
-      });
+        const mem = recordMemoryActivity(store, req.userId!, {
+          lessonId: matchedLesson?.id || lessonId || null,
+          lessonTitle: title,
+          correctCount: 0,
+          totalCount: 0,
+          reviewedOnly: true,
+        });
+        saveStore(store);
+        await syncStudentMemory(mem);
+
+        res.json({
+          review: {
+            lessonTitle: parsed.lessonTitle || title,
+            keyPoints: parsed.keyPoints || [],
+            quickCheckQuestion: parsed.quickCheckQuestion || '',
+            quickCheckAnswer: parsed.quickCheckAnswer || '',
+            encouragement:
+              parsed.encouragement || 'ممتاز! تمت مراجعة الدرس وتنشيط ذاكرتك.',
+          },
+          memory: buildStudentMemoryView(store, req.userId!),
+        });
+      } catch (err) {
+        console.error('Quick review generation error:', err);
+        const formatted = formatGeminiError(err);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    })
+  );
+
+  // =========================================================================
+  // 7. Hero Journey ("رحلة البطل")
+  // =========================================================================
+
+  function ensureHeroState(store: PlatformStore, userId: string): StoredHeroState {
+    if (!store.heroStates[userId]) {
+      store.heroStates[userId] = {
+        userId,
+        character: null,
+        gold: 0,
+        power: 0,
+        crowns: [],
+        cityStats: {},
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    return store.heroStates[userId];
+  }
+
+  function buildHeroJourneyView(store: PlatformStore, userId: string) {
+    const state = ensureHeroState(store, userId);
+    const userFiles = store.studentFiles.filter((f) => f.userId === userId);
+    const userLessons = store.studentLessons
+      .filter((l) => l.userId === userId)
+      .map((l) => normalizeLessonForClient(l, userFiles));
+    const mem = store.studentMemories[userId];
+
+    const cities = userLessons.map((lesson) => {
+      const stat = state.cityStats[lesson.id];
+      const memStat = mem?.lessonStats?.[lesson.id];
+      const refDateStr =
+        stat?.lastDefendedAt || memStat?.lastReviewedAt || lesson.createdAt;
+      const daysSince = Math.max(
+        0,
+        Math.floor(
+          (Date.now() - new Date(refDateStr).getTime()) / (24 * 60 * 60 * 1000)
+        )
+      );
+      const neverDefended = !stat || stat.correctCount === 0;
+      const underAttack = Boolean(
+        stat?.underAttack || daysSince >= 2 || neverDefended
+      );
+
+      return {
+        lessonId: lesson.id,
+        title: lesson.title,
+        subject: lesson.subject,
+        unlocked: true,
+        correctCount: stat?.correctCount || 0,
+        underAttack,
+        lastDefendedAt: stat?.lastDefendedAt || null,
+      };
+    });
+
+    const subjectMap = new Map<
+      string,
+      { lessonCount: number; defendedCount: number }
+    >();
+    for (const c of cities) {
+      const cleanSubj = c.subject.trim();
+      if (!cleanSubj) continue;
+      const cur = subjectMap.get(cleanSubj) || {
+        lessonCount: 0,
+        defendedCount: 0,
+      };
+      cur.lessonCount += 1;
+      if (c.correctCount > 0) cur.defendedCount += 1;
+      subjectMap.set(cleanSubj, cur);
+    }
+
+    const subjects = Array.from(subjectMap.entries()).map(([subject, info]) => {
+      const crownEarned = state.crowns.some((cr) => cr.subject === subject);
+      return {
+        subject,
+        lessonCount: info.lessonCount,
+        defendedCount: info.defendedCount,
+        crownEarned,
+        bossUnlocked:
+          info.lessonCount > 0 && info.defendedCount >= info.lessonCount,
+      };
+    });
+
+    return {
+      character: state.character,
+      gold: state.gold,
+      power: state.power,
+      crowns: state.crowns,
+      cities,
+      subjects,
+    };
+  }
+
+  app.get(
+    '/api/hero/state',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const store = loadStore();
+      res.json({ hero: buildHeroJourneyView(store, req.userId!) });
+    }
+  );
+
+  app.post(
+    '/api/hero/character',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const { character } = req.body as {
+        character?: 'warrior' | 'wizard' | 'scientist';
+      };
+      if (
+        character !== 'warrior' &&
+        character !== 'wizard' &&
+        character !== 'scientist'
+      ) {
+        res.status(400).json({ error: 'اختر شخصية صحيحة من الشخصيات الثلاث.' });
+        return;
+      }
+      const store = loadStore();
+      const hero = ensureHeroState(store, req.userId!);
+      hero.character = character;
+      hero.updatedAt = new Date().toISOString();
       saveStore(store);
-      await syncStudentMemory(mem);
+      res.json({ hero: buildHeroJourneyView(store, req.userId!) });
+    }
+  );
 
+  app.post(
+    '/api/hero/city-question',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const { lessonId } = req.body as { lessonId?: string };
+      const store = loadStore();
+      const userFiles = store.studentFiles.filter((f) => f.userId === req.userId);
+      const rawLesson = store.studentLessons.find(
+        (l) => l.userId === req.userId && l.id === lessonId
+      );
+      if (!rawLesson) {
+        res.status(404).json({ error: 'لم يتم العثور على هذا الدرس في مدنك.' });
+        return;
+      }
+      const lesson = normalizeLessonForClient(rawLesson, userFiles);
+      const relatedText = userFiles
+        .filter((f) => f.lessonId === lesson.id)
+        .map((f) => `${f.fileName}: ${f.extractedText || f.summary || ''}`)
+        .join('\n');
+
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({ error: AI_BUSY_MESSAGE });
+        return;
+      }
+
+      const prompt = `أنشئ 3 أسئلة دفاع سريعة اختيار من متعدد باللغة العربية من هذا الدرس للدفاع عن المدينة التعليمية في لعبة رحلة البطل:
+عنوان الدرس: ${lesson.title}
+المادة: ${lesson.subject}
+المحتوى:
+${lesson.content || lesson.summary || ''}
+${relatedText}
+
+أعد النتيجة بصيغة JSON:
+- "questions": مصفوفة من 3 أسئلة، لكل سؤال: "question", "difficulty" ("متوسط"), "options" (4 خيارات), "correctIndex" (0-3), "explanation".`;
+
+      try {
+        const response = await generateWithRetry({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                questions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      question: { type: Type.STRING },
+                      difficulty: { type: Type.STRING },
+                      options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                      correctIndex: { type: Type.INTEGER },
+                      explanation: { type: Type.STRING },
+                    },
+                    required: [
+                      'question',
+                      'difficulty',
+                      'options',
+                      'correctIndex',
+                      'explanation',
+                    ],
+                  },
+                },
+              },
+              required: ['questions'],
+            },
+          },
+        });
+        const parsed = parseJsonClean<{
+          questions?: Array<{
+            question: string;
+            difficulty: string;
+            options: string[];
+            correctIndex: number;
+            explanation: string;
+          }>;
+        }>(response.text, { questions: [] });
+        res.json({
+          lessonTitle: lesson.title,
+          questions: (parsed.questions || []).slice(0, 3),
+        });
+      } catch (err) {
+        const formatted = formatGeminiError(err);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    })
+  );
+
+  app.post(
+    '/api/hero/answer',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const { lessonId, correctCount, totalQuestions } = req.body as {
+        lessonId?: string;
+        correctCount?: number;
+        totalQuestions?: number;
+      };
+      if (!lessonId) {
+        res.status(400).json({ error: 'يرجى تحديد المدينة أو الدرس.' });
+        return;
+      }
+      const store = loadStore();
+      const hero = ensureHeroState(store, req.userId!);
+      const safeCorrect = Math.max(0, Math.round(Number(correctCount) || 0));
+      const safeTotal = Math.max(1, Math.round(Number(totalQuestions) || 1));
+
+      const earnedGold = safeCorrect * 10;
+      const earnedPower = safeCorrect * 5;
+      hero.gold += earnedGold;
+      hero.power += earnedPower;
+      hero.updatedAt = new Date().toISOString();
+
+      const prevCity = hero.cityStats[lessonId];
+      hero.cityStats[lessonId] = {
+        correctCount: (prevCity?.correctCount || 0) + safeCorrect,
+        lastDefendedAt: new Date().toISOString(),
+        underAttack: safeCorrect === 0,
+      };
+
+      const userFiles = store.studentFiles.filter((f) => f.userId === req.userId);
+      const rawLesson = store.studentLessons.find(
+        (l) => l.userId === req.userId && l.id === lessonId
+      );
+      if (rawLesson) {
+        const lesson = normalizeLessonForClient(rawLesson, userFiles);
+        const mem = recordMemoryActivity(store, req.userId!, {
+          lessonId: lesson.id,
+          lessonTitle: lesson.title,
+          correctCount: safeCorrect,
+          totalCount: safeTotal,
+        });
+        await syncStudentMemory(mem);
+      }
+
+      saveStore(store);
       res.json({
-        review: {
-          lessonTitle: parsed.lessonTitle || title,
-          keyPoints: parsed.keyPoints || [],
-          quickCheckQuestion: parsed.quickCheckQuestion || '',
-          quickCheckAnswer: parsed.quickCheckAnswer || '',
-          encouragement:
-            parsed.encouragement || 'ممتاز! تمت مراجعة الدرس وتنشيط ذاكرتك.',
-        },
-        memory: buildStudentMemoryView(store, req.userId!),
+        hero: buildHeroJourneyView(store, req.userId!),
+        earnedGold,
+        earnedPower,
       });
     })
   );
+
+  app.post(
+    '/api/hero/boss-quiz',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const { subject } = req.body as { subject?: string };
+      const cleanSubject = (subject || '').trim();
+      if (!cleanSubject) {
+        res.status(400).json({ error: 'يرجى تحديد اسم المادة.' });
+        return;
+      }
+      const store = loadStore();
+      const userFiles = store.studentFiles.filter((f) => f.userId === req.userId);
+      const matchingLessons = store.studentLessons
+        .filter((l) => l.userId === req.userId)
+        .map((l) => normalizeLessonForClient(l, userFiles))
+        .filter((l) => l.subject === cleanSubject);
+
+      if (matchingLessons.length === 0) {
+        res.status(404).json({ error: 'لا توجد دروس كافية لهذه المادة بعد.' });
+        return;
+      }
+
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({ error: AI_BUSY_MESSAGE });
+        return;
+      }
+
+      const combinedContext = matchingLessons
+        .map((l) => `درس ${l.title}:\n${l.content || l.summary || ''}`)
+        .join('\n\n')
+        .slice(0, 12000);
+
+      const prompt = `أنشئ امتحان "زعيم المادة" لمادة (${cleanSubject}) من 5 أسئلة اختيار من متعدد باللغة العربية تغطي دروس الطالب التالية:
+${combinedContext}
+
+أعد JSON فيه "questions" (5 أسئلة) ولكل سؤال: "question", "difficulty" ("صعب"), "options" (4 خيارات), "correctIndex" (0-3), "explanation".`;
+
+      try {
+        const response = await generateWithRetry({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                questions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      question: { type: Type.STRING },
+                      difficulty: { type: Type.STRING },
+                      options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                      correctIndex: { type: Type.INTEGER },
+                      explanation: { type: Type.STRING },
+                    },
+                    required: [
+                      'question',
+                      'difficulty',
+                      'options',
+                      'correctIndex',
+                      'explanation',
+                    ],
+                  },
+                },
+              },
+              required: ['questions'],
+            },
+          },
+        });
+        const parsed = parseJsonClean<{
+          questions?: Array<{
+            question: string;
+            difficulty: string;
+            options: string[];
+            correctIndex: number;
+            explanation: string;
+          }>;
+        }>(response.text, { questions: [] });
+
+        res.json({
+          subject: cleanSubject,
+          questions: (parsed.questions || []).slice(0, 5),
+        });
+      } catch (err) {
+        const formatted = formatGeminiError(err);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    })
+  );
+
+  app.post(
+    '/api/hero/boss-submit',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const { subject, correctCount, totalQuestions } = req.body as {
+        subject?: string;
+        correctCount?: number;
+        totalQuestions?: number;
+      };
+      const cleanSubject = (subject || '').trim();
+      const safeCorrect = Math.max(0, Math.round(Number(correctCount) || 0));
+      const safeTotal = Math.max(1, Math.round(Number(totalQuestions) || 5));
+
+      const store = loadStore();
+      const hero = ensureHeroState(store, req.userId!);
+      const won = safeCorrect >= Math.ceil(safeTotal * 0.6);
+
+      const earnedGold = safeCorrect * 10 + (won ? 50 : 0);
+      const earnedPower = safeCorrect * 5 + (won ? 25 : 0);
+      hero.gold += earnedGold;
+      hero.power += earnedPower;
+
+      let crownTitle: string | undefined;
+      if (won && cleanSubject) {
+        crownTitle = `بطل ${cleanSubject}`;
+        const alreadyHas = hero.crowns.some((c) => c.subject === cleanSubject);
+        if (!alreadyHas) {
+          hero.crowns.push({
+            subject: cleanSubject,
+            title: crownTitle,
+            earnedAt: new Date().toISOString(),
+          });
+        }
+      }
+      hero.updatedAt = new Date().toISOString();
+      saveStore(store);
+
+      res.json({
+        hero: buildHeroJourneyView(store, req.userId!),
+        won,
+        crownTitle,
+        earnedGold,
+        earnedPower,
+      });
+    }
+  );
+
+  // =========================================================================
+  // 8. Study Alarm ("منبه رفيقي - يتصل فيني")
+  // =========================================================================
+
+  function getTodayDateStr(): string {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  function ensureStudyAlarm(store: PlatformStore, userId: string): StoredStudyAlarm {
+    const today = getTodayDateStr();
+    if (!store.studyAlarms[userId]) {
+      store.studyAlarms[userId] = {
+        userId,
+        enabled: false,
+        timeHHMM: '17:00',
+        lessonId: null,
+        startedTodayAt: null,
+        todayDate: today,
+        todayMinutes: 0,
+        weeklyMinutesByDay: {},
+        sessions: [],
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    const alarm = store.studyAlarms[userId];
+    if (alarm.todayDate !== today) {
+      alarm.todayDate = today;
+      alarm.todayMinutes = 0;
+      alarm.startedTodayAt = null;
+    }
+    return alarm;
+  }
+
+  function buildStudyAlarmView(store: PlatformStore, userId: string) {
+    const alarm = ensureStudyAlarm(store, userId);
+    const userFiles = store.studentFiles.filter((f) => f.userId === userId);
+    const matchedRaw = alarm.lessonId
+      ? store.studentLessons.find(
+          (l) => l.userId === userId && l.id === alarm.lessonId
+        )
+      : store.studentLessons.find((l) => l.userId === userId);
+    const lessonTitle = matchedRaw
+      ? normalizeLessonForClient(matchedRaw, userFiles).title
+      : 'درسك المحفوظ';
+
+    return {
+      enabled: alarm.enabled,
+      timeHHMM: alarm.timeHHMM,
+      lessonId: matchedRaw?.id || alarm.lessonId,
+      lessonTitle,
+      startedTodayAt: alarm.startedTodayAt || null,
+      todayDate: alarm.todayDate,
+      todayMinutes: alarm.todayMinutes,
+      weeklyMinutesByDay: alarm.weeklyMinutesByDay,
+      sessions: alarm.sessions.slice(0, 10),
+    };
+  }
+
+  app.get(
+    '/api/study-alarm/state',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const store = loadStore();
+      res.json({ alarm: buildStudyAlarmView(store, req.userId!) });
+    }
+  );
+
+  app.put(
+    '/api/study-alarm/config',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const { enabled, timeHHMM, lessonId } = req.body as {
+        enabled?: boolean;
+        timeHHMM?: string;
+        lessonId?: string | null;
+      };
+      const store = loadStore();
+      const alarm = ensureStudyAlarm(store, req.userId!);
+      if (typeof enabled === 'boolean') alarm.enabled = enabled;
+      if (timeHHMM && /^\d{2}:\d{2}$/.test(timeHHMM.trim())) {
+        alarm.timeHHMM = timeHHMM.trim();
+      }
+      if (lessonId !== undefined) {
+        alarm.lessonId = lessonId || null;
+      }
+      alarm.updatedAt = new Date().toISOString();
+      saveStore(store);
+      res.json({ alarm: buildStudyAlarmView(store, req.userId!) });
+    }
+  );
+
+  app.post(
+    '/api/study-alarm/start-session',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const { lessonId } = req.body as { lessonId?: string | null };
+      const store = loadStore();
+      const alarm = ensureStudyAlarm(store, req.userId!);
+      if (lessonId) alarm.lessonId = lessonId;
+      alarm.startedTodayAt = new Date().toISOString();
+      alarm.updatedAt = new Date().toISOString();
+      saveStore(store);
+      res.json({ alarm: buildStudyAlarmView(store, req.userId!) });
+    }
+  );
+
+  app.post(
+    '/api/study-alarm/log-minutes',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const { minutes, lessonId, lessonTitle } = req.body as {
+        minutes?: number;
+        lessonId?: string | null;
+        lessonTitle?: string;
+      };
+      const safeMinutes = Math.max(1, Math.round(Number(minutes) || 1));
+      const store = loadStore();
+      const alarm = ensureStudyAlarm(store, req.userId!);
+      const today = getTodayDateStr();
+
+      alarm.todayMinutes += safeMinutes;
+      alarm.weeklyMinutesByDay[today] =
+        (alarm.weeklyMinutesByDay[today] || 0) + safeMinutes;
+      alarm.startedTodayAt = alarm.startedTodayAt || new Date().toISOString();
+      alarm.updatedAt = new Date().toISOString();
+
+      const userFiles = store.studentFiles.filter((f) => f.userId === req.userId);
+      const rawLesson = lessonId
+        ? store.studentLessons.find(
+            (l) => l.userId === req.userId && l.id === lessonId
+          )
+        : undefined;
+      const resolvedTitle = rawLesson
+        ? normalizeLessonForClient(rawLesson, userFiles).title
+        : (lessonTitle || '').trim() || 'مذاكرة درس';
+
+      alarm.sessions.unshift({
+        id: crypto.randomUUID(),
+        lessonId: rawLesson?.id || lessonId || null,
+        lessonTitle: resolvedTitle,
+        minutes: safeMinutes,
+        at: new Date().toISOString(),
+      });
+      alarm.sessions = alarm.sessions.slice(0, 30);
+
+      const mem = ensureStudentMemoryRecord(store, req.userId!);
+      mem.lastStudiedAt = new Date().toISOString();
+      mem.updatedAt = new Date().toISOString();
+      saveStore(store);
+      await syncStudentMemory(mem);
+
+      res.json({ alarm: buildStudyAlarmView(store, req.userId!) });
+    })
+  );
+
+  // =========================================================================
+  // 9. Teacher Exam Mimic ("امتحان يحاكي أستاذك")
+  // =========================================================================
+
+  app.get(
+    '/api/teacher-exam/history',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const store = loadStore();
+      res.json({ exams: store.teacherExams[req.userId!] || [] });
+    }
+  );
+
+  app.post(
+    '/api/teacher-exam/analyze',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const { subject, notes, examFiles } = req.body as {
+        subject?: string;
+        notes?: string;
+        examFiles?: Array<{
+          fileName: string;
+          mimeType: string;
+          base64Data?: string;
+          textContent?: string;
+        }>;
+      };
+
+      const filesList = Array.isArray(examFiles) ? examFiles : [];
+      if (filesList.length === 0 && !(notes || '').trim()) {
+        res
+          .status(400)
+          .json({ error: 'ارفع صورة أو ملفاً لاختبار أستاذك أو اكتب نصوص الأسئلة أولاً.' });
+        return;
+      }
+
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({ error: AI_BUSY_MESSAGE });
+        return;
+      }
+
+      const parts: Array<
+        { text: string } | { inlineData: { mimeType: string; data: string } }
+      > = [];
+
+      const textCollected: string[] = [];
+      for (const f of filesList.slice(0, 4)) {
+        const mime = (f.mimeType || '').toLowerCase();
+        if ((mime.startsWith('image/') || mime === 'application/pdf') && f.base64Data) {
+          parts.push({
+            inlineData: {
+              mimeType: mime,
+              data: f.base64Data,
+            },
+          });
+        } else if (f.textContent || f.base64Data) {
+          const decoded =
+            f.textContent ||
+            (f.base64Data ? Buffer.from(f.base64Data, 'base64').toString('utf8') : '');
+          if (decoded.trim()) {
+            textCollected.push(`ملف ${f.fileName}:\n${decoded.slice(0, 12000)}`);
+          }
+        }
+      }
+
+      const instruction = `أنت "رفيقي"، خبير تحليل أساليب المعلمين في وضع الاختبارات.
+ادرس اختبارات الأستاذ المرفقة${subject ? ` في مادة "${subject}"` : ''}.
+${notes ? `ملاحظات الطالب: ${notes}` : ''}
+${textCollected.length > 0 ? `\nنصوص من اختبارات الأستاذ:\n${textCollected.join('\n\n')}` : ''}
+
+المطلوب باللغة العربية بصيغة JSON:
+1. "subject": اسم المادة أو الموضوع الرئيسي للاختبار.
+2. "styleSummary": وصف واضح ومختصر لأسلوب الأستاذ في الأسئلة (كيف يصيغ الأسئلة، مستوى الصعوبة، التركيز على الفهم أو القوانين أو الاستنتاج).
+3. "questions": 5 أسئلة اختيار من متعدد جديدة كلياً لكنها تحاكي نفس أسلوب الأستاذ بدقة. لكل سؤال: "question", "difficulty" ("سهل" | "متوسط" | "صعب"), "options" (4 خيارات), "correctIndex" (0-3), "explanation".
+4. "predictedQuestions": قسم "توقع رفيقي" وفيه بالضبط 3 أسئلة يتوقع رفيقي أن يضعها الأستاذ في الاختبار القادم. لكل سؤال متوقع: "question", "hint" (تلميح ذكي), "modelAnswer" (الإجابة النموذجية).`;
+
+      parts.push({ text: instruction });
+
+      try {
+        const response = await generateWithRetry({
+          model: 'gemini-4-hydrogen',
+          contents: { parts },
+          config: {
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                subject: { type: Type.STRING },
+                styleSummary: { type: Type.STRING },
+                questions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      question: { type: Type.STRING },
+                      difficulty: { type: Type.STRING },
+                      options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                      correctIndex: { type: Type.INTEGER },
+                      explanation: { type: Type.STRING },
+                    },
+                    required: [
+                      'question',
+                      'difficulty',
+                      'options',
+                      'correctIndex',
+                      'explanation',
+                    ],
+                  },
+                },
+                predictedQuestions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      question: { type: Type.STRING },
+                      hint: { type: Type.STRING },
+                      modelAnswer: { type: Type.STRING },
+                    },
+                    required: ['question', 'hint', 'modelAnswer'],
+                  },
+                },
+              },
+              required: [
+                'subject',
+                'styleSummary',
+                'questions',
+                'predictedQuestions',
+              ],
+            },
+          },
+        });
+
+        const parsed = parseJsonClean<{
+          subject?: string;
+          styleSummary?: string;
+          questions?: StoredTeacherExam['questions'];
+          predictedQuestions?: StoredTeacherExam['predictedQuestions'];
+        }>(response.text, {});
+
+        const store = loadStore();
+        const examRecord: StoredTeacherExam = {
+          id: crypto.randomUUID(),
+          userId: req.userId!,
+          subject: parsed.subject || subject?.trim() || 'اختبار محاكاة الأستاذ',
+          styleSummary:
+            parsed.styleSummary ||
+            'تحليل دقيق لأسلوب أستاذك مع التركيز على الأفكار الرئيسية.',
+          questions: (parsed.questions || []).slice(0, 5),
+          predictedQuestions: (parsed.predictedQuestions || []).slice(0, 3),
+          createdAt: new Date().toISOString(),
+        };
+
+        const existing = store.teacherExams[req.userId!] || [];
+        store.teacherExams[req.userId!] = [examRecord, ...existing].slice(0, 10);
+        saveStore(store);
+
+        res.json({ exam: examRecord });
+      } catch (err) {
+        const formatted = formatGeminiError(err);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    })
+  );
+
+  // =========================================================================
+  // 10. Walking Study Mode ("ذاكر معي وأنا أمشي")
+  // =========================================================================
+
+  app.post(
+    '/api/walking-study/prepare',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const { lesson, relatedFiles } = req.body as {
+        lesson?: { title?: string; content?: string; summary?: string };
+        relatedFiles?: Array<{
+          fileName?: string;
+          extractedText?: string;
+          summary?: string;
+        }>;
+      };
+      if (!lesson) {
+        res.status(400).json({ error: 'اختر درساً لوضع المشي أولاً.' });
+        return;
+      }
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({ error: AI_BUSY_MESSAGE });
+        return;
+      }
+
+      const filesText = (relatedFiles || [])
+        .map((f) => `${f.fileName}: ${f.extractedText || f.summary || ''}`)
+        .join('\n');
+
+      const prompt = `حوّل هذا الدرس إلى 4 فقرات صوتية واضحة وسلسة للاستماع أثناء المشي باللغة العربية:
+عنوان الدرس: ${lesson.title || 'الدرس'}
+المحتوى:
+${lesson.content || lesson.summary || ''}
+${filesText}
+
+لكل فقرة أعد:
+- "id": معرف قصير
+- "title": عنوان الفقرة
+- "spokenText": نص الشرح الصوتي السلس والمناسب للقراءة بصوت عالٍ (جمل قصيرة واضحة بدون رموز)
+- "quickQuestion": سؤال شفهي سريع يُسأل للطالب بعد الاستماع
+- "expectedAnswer": الإجابة المتوقعة المختصرة
+- "simpleVoiceExplanation": تبسيط صوتي أسهل وبمثال يومي إذا أخطأ الطالب.`;
+
+      try {
+        const response = await generateWithRetry({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                steps: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      id: { type: Type.STRING },
+                      title: { type: Type.STRING },
+                      spokenText: { type: Type.STRING },
+                      quickQuestion: { type: Type.STRING },
+                      expectedAnswer: { type: Type.STRING },
+                      simpleVoiceExplanation: { type: Type.STRING },
+                    },
+                    required: [
+                      'id',
+                      'title',
+                      'spokenText',
+                      'quickQuestion',
+                      'expectedAnswer',
+                      'simpleVoiceExplanation',
+                    ],
+                  },
+                },
+              },
+              required: ['steps'],
+            },
+          },
+        });
+        const parsed = parseJsonClean<{
+          steps?: Array<{
+            id: string;
+            title: string;
+            spokenText: string;
+            quickQuestion: string;
+            expectedAnswer: string;
+            simpleVoiceExplanation: string;
+          }>;
+        }>(response.text, { steps: [] });
+        res.json({ steps: parsed.steps || [] });
+      } catch (err) {
+        const formatted = formatGeminiError(err);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    })
+  );
+
+  app.post(
+    '/api/walking-study/evaluate',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const {
+        question,
+        expectedAnswer,
+        simpleVoiceExplanation,
+        studentSpokenAnswer,
+      } = req.body as {
+        question?: string;
+        expectedAnswer?: string;
+        simpleVoiceExplanation?: string;
+        studentSpokenAnswer?: string;
+      };
+      if (!(studentSpokenAnswer || '').trim()) {
+        res.status(400).json({ error: 'لم أسمع إجابتك، حاول قولها مرة أخرى.' });
+        return;
+      }
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({ error: AI_BUSY_MESSAGE });
+        return;
+      }
+
+      const prompt = `قيّم إجابة طالب شفوية وهو يمشي ويراجع درسه:
+السؤال: ${question || ''}
+الإجابة النموذجية: ${expectedAnswer || ''}
+الشرح الأبسط المجهز: ${simpleVoiceExplanation || ''}
+إجابة الطالب بالصوت: ${studentSpokenAnswer}
+
+أعد JSON:
+- "isCorrect": true إذا كان فهم الطالب صحيحاً ولو بتعبيره الخاص، وfalse إذا كانت خاطئة أو ناقصة جداً.
+- "voiceReply": إذا كان صحيحاً قل جملة تبدأ بعبارة "كمل مشي يا وحش!" مع تشجيع قصير، وإذا كان خاطئاً اشرح له الفكرة بطريقة أبسط وبكلمات صوتية سلسة ومشجعة.`;
+
+      try {
+        const response = await generateWithRetry({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                isCorrect: { type: Type.BOOLEAN },
+                voiceReply: { type: Type.STRING },
+              },
+              required: ['isCorrect', 'voiceReply'],
+            },
+          },
+        });
+        const parsed = parseJsonClean<{
+          isCorrect?: boolean;
+          voiceReply?: string;
+        }>(response.text, {});
+        const isCorrect = Boolean(parsed.isCorrect);
+        res.json({
+          isCorrect,
+          voiceReply:
+            parsed.voiceReply ||
+            (isCorrect
+              ? 'كمل مشي يا وحش! إجابتك صحيحة تماماً.'
+              : simpleVoiceExplanation || 'قريب جداً، ركز معي في الفكرة الأساسية.'),
+        });
+      } catch (err) {
+        const formatted = formatGeminiError(err);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    })
+  );
+
+  // =========================================================================
+  // 11. Rafiqi Family & Parent Portal ("عائلة رفيقي")
+  // =========================================================================
+
+  function ensureFamilyInviteForStudent(
+    store: PlatformStore,
+    userId: string
+  ): StoredFamilyInvite {
+    const existing = Object.values(store.familyInvites).find(
+      (inv) => inv.studentUserId === userId
+    );
+    const profile = store.studentProfiles[userId];
+    const studentRec = store.students.find(
+      (s) => s.id === userId || s.supabaseUserId === userId
+    );
+    const resolvedName =
+      profile?.fullName || studentRec?.username || 'الطالب البطل';
+
+    if (existing) {
+      existing.studentName = resolvedName;
+      existing.updatedAt = new Date().toISOString();
+      return existing;
+    }
+
+    const code = `FAM${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const created: StoredFamilyInvite = {
+      code,
+      studentUserId: userId,
+      studentName: resolvedName,
+      encouragements: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    store.familyInvites[code] = created;
+    saveStore(store);
+    return created;
+  }
+
+  function buildParentPortalReport(
+    store: PlatformStore,
+    invite: StoredFamilyInvite
+  ) {
+    const userId = invite.studentUserId;
+    const alarm = ensureStudyAlarm(store, userId);
+    const hero = ensureHeroState(store, userId);
+    const userFiles = store.studentFiles.filter((f) => f.userId === userId);
+    const userLessons = store.studentLessons
+      .filter((l) => l.userId === userId)
+      .map((l) => normalizeLessonForClient(l, userFiles));
+
+    const userQuizzes = store.studentQuizzes
+      .filter((q) => q.userId === userId)
+      .sort(
+        (a, b) =>
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      )
+      .slice(0, 12)
+      .map((q) => {
+        const matched = q.lessonId
+          ? userLessons.find((l) => l.id === q.lessonId)
+          : undefined;
+        const cleanTitle =
+          matched?.title ||
+          (!isPlaceholderLessonTitle(q.lessonTitle)
+            ? (q.lessonTitle || '').trim()
+            : 'اختبار دراسي');
+        return {
+          lessonTitle: cleanTitle,
+          score: q.score,
+          totalQuestions: q.totalQuestions,
+          createdAt: q.createdAt,
+        };
+      });
+
+    const dayNames = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+    const weeklyDays: Array<{ date: string; dayLabel: string; minutes: number }> =
+      [];
+    let weeklyTotalMinutes = 0;
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(Date.now() - i * 24 * 60 * 60 * 1000);
+      const iso = d.toISOString().slice(0, 10);
+      const mins = Number(alarm.weeklyMinutesByDay[iso] || 0);
+      weeklyTotalMinutes += mins;
+      weeklyDays.push({
+        date: iso,
+        dayLabel: dayNames[d.getDay()],
+        minutes: mins,
+      });
+    }
+
+    const avgPct =
+      userQuizzes.length > 0
+        ? Math.round(
+            userQuizzes.reduce(
+              (acc, q) =>
+                acc +
+                (q.totalQuestions > 0 ? (q.score / q.totalQuestions) * 100 : 0),
+              0
+            ) / userQuizzes.length
+          )
+        : 0;
+
+    const excellenceAlerts: string[] = [];
+    for (const crown of hero.crowns) {
+      excellenceAlerts.push(`حصل ${invite.studentName} على لقب «${crown.title}» وتاج ذهبي!`);
+    }
+    for (const q of userQuizzes.slice(0, 5)) {
+      const pct =
+        q.totalQuestions > 0 ? Math.round((q.score / q.totalQuestions) * 100) : 0;
+      if (pct >= 80) {
+        excellenceAlerts.push(
+          `تميز رائع في درس «${q.lessonTitle}» بدرجة ${q.score} من ${q.totalQuestions} (${pct}%).`
+        );
+      }
+    }
+    if (alarm.todayMinutes >= 15) {
+      excellenceAlerts.push(
+        `التزم بمذاكرة ${alarm.todayMinutes} دقيقة اليوم بنجاح!`
+      );
+    }
+    if (excellenceAlerts.length === 0) {
+      excellenceAlerts.push(
+        `يواصل ${invite.studentName} بناء خطته الدراسية في منصة رفيقي بانتظام.`
+      );
+    }
+
+    const totalWeeklyOrToday = Math.max(weeklyTotalMinutes, alarm.todayMinutes);
+    const badgeText =
+      avgPct >= 85 || hero.crowns.length > 0
+        ? 'وسام الطالب المتفوق لهذا الأسبوع'
+        : totalWeeklyOrToday >= 30
+        ? 'وسام المثابرة والالتزام الأسبوعي'
+        : 'بداية موفقة نحو التميز';
+
+    return {
+      code: invite.code,
+      studentName: invite.studentName,
+      todayMinutes: alarm.todayMinutes,
+      weeklyTotalMinutes: totalWeeklyOrToday,
+      weeklyDays,
+      quizzes: userQuizzes,
+      excellenceAlerts,
+      crowns: hero.crowns,
+      gold: hero.gold,
+      power: hero.power,
+      encouragements: invite.encouragements,
+      fridaySummary: {
+        headline: `تقرير الجمعة الأسبوعي لإنجاز ${invite.studentName}`,
+        lessonsStudiedCount: userLessons.length,
+        averageScorePercent: avgPct,
+        totalMinutes: totalWeeklyOrToday,
+        badgeText,
+      },
+    };
+  }
+
+  app.get(
+    '/api/family/invite',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const store = loadStore();
+      const invite = ensureFamilyInviteForStudent(store, req.userId!);
+      res.json({
+        invite: {
+          code: invite.code,
+          studentName: invite.studentName,
+          encouragements: invite.encouragements,
+        },
+      });
+    }
+  );
+
+  app.get('/api/family/public/:code', (req: Request, res: Response) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    const store = loadStore();
+    const invite = store.familyInvites[code];
+    if (!invite) {
+      res.status(404).json({
+        error:
+          'رابط ولي الأمر غير صالح أو انتهت الجلسة. اطلب من ابنك فتح صفحة «عائلة رفيقي» لتوليد رابط محدّث.',
+      });
+      return;
+    }
+    res.json({ report: buildParentPortalReport(store, invite) });
+  });
+
+  app.post('/api/family/public/:code/encourage', (req: Request, res: Response) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    const { parentName, message, audioBase64, mimeType } = req.body as {
+      parentName?: string;
+      message?: string;
+      audioBase64?: string | null;
+      mimeType?: string | null;
+    };
+
+    const store = loadStore();
+    const invite = store.familyInvites[code];
+    if (!invite) {
+      res.status(404).json({
+        error: 'تعذر العثور على ملف الطالب لهذا الرابط.',
+      });
+      return;
+    }
+
+    const cleanMsg = (message || '').trim();
+    if (!cleanMsg && !audioBase64) {
+      res.status(400).json({ error: 'اكتب رسالة تشجيعية أو سجّل مقطعاً صوتياً أولاً.' });
+      return;
+    }
+
+    const item = {
+      id: crypto.randomUUID(),
+      parentName: (parentName || '').trim() || 'ولي الأمر',
+      message: cleanMsg || 'رسالة تشجيع صوتية من ولي الأمر',
+      audioBase64: audioBase64 || null,
+      mimeType: mimeType || null,
+      createdAt: new Date().toISOString(),
+    };
+
+    invite.encouragements.unshift(item);
+    invite.encouragements = invite.encouragements.slice(0, 25);
+    invite.updatedAt = new Date().toISOString();
+    saveStore(store);
+
+    res.json({ encouragement: item });
+  });
 
   app.use(
     (

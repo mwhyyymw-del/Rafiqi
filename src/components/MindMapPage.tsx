@@ -8,12 +8,18 @@ import {
   ChevronUp,
   AlertCircle,
   RotateCcw,
+  Check,
 } from 'lucide-react';
 import {
   AI_BUSY_MESSAGE,
   apiFetchStudentLessons,
   generateLessonMindMap,
 } from '../services/apiService';
+import { useActionFeedback } from '../hooks/useActionFeedback';
+import {
+  formatLessonDropdownLabel,
+  getRealLessonTitle,
+} from '../utils/lessonDisplay';
 import type { Lesson, MindMapData, StudentFile } from '../types';
 
 interface MindMapPageProps {
@@ -29,12 +35,10 @@ interface MindMapPageProps {
 }
 
 const BRANCH_COLORS = [
-  { bg: 'bg-[#1E2BD6]', light: 'bg-[#E6F2FA]', text: 'text-[#1E2BD6]', stroke: '#1E2BD6' },
-  { bg: 'bg-[#7C3AED]', light: 'bg-[#7C3AED]/10', text: 'text-[#7C3AED]', stroke: '#7C3AED' },
-  { bg: 'bg-emerald-600', light: 'bg-emerald-50', text: 'text-emerald-700', stroke: '#059669' },
-  { bg: 'bg-[#F59E0B]', light: 'bg-amber-50', text: 'text-amber-800', stroke: '#D97706' },
-  { bg: 'bg-rose-600', light: 'bg-rose-50', text: 'text-rose-700', stroke: '#E11D48' },
-  { bg: 'bg-cyan-600', light: 'bg-cyan-50', text: 'text-cyan-700', stroke: '#0891B2' },
+  { bg: 'bg-[#1E2AD3] text-white', light: 'bg-[#DCE8FF]/70', text: 'text-[#1E2AD3]' },
+  { bg: 'bg-[#8B3DFF] text-white', light: 'bg-[#8B3DFF]/10', text: 'text-[#8B3DFF]' },
+  { bg: 'bg-[#FFC400] text-[#1A1B4A]', light: 'bg-[#FFC400]/20', text: 'text-[#1A1B4A]' },
+  { bg: 'bg-[#1A1B4A] text-white', light: 'bg-[#DCE8FF]/80', text: 'text-[#1A1B4A]' },
 ];
 
 export const MindMapPage: React.FC<MindMapPageProps> = ({
@@ -97,6 +101,8 @@ export const MindMapPage: React.FC<MindMapPageProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({});
 
+  const { getState, classForState, runAction } = useActionFeedback(1600);
+
   const formatFriendlyError = (err: unknown): string => {
     const msg = err instanceof Error ? err.message : String(err || '');
     const lower = msg.toLowerCase();
@@ -115,28 +121,39 @@ export const MindMapPage: React.FC<MindMapPageProps> = ({
     return msg;
   };
 
-  const handleGenerate = async () => {
+  const handleGenerate = async (btnKey = 'generate-mindmap') => {
     if (!activeLesson || loading) return;
     setLoading(true);
     setErrorMsg('');
     setExpandedNodes({});
-    try {
-      const data = await generateLessonMindMap({
-        lesson: activeLesson,
-        relatedFiles,
-      });
-      setMindMap(data);
-    } catch (err) {
-      setErrorMsg(formatFriendlyError(err));
-    } finally {
-      setLoading(false);
-    }
+
+    const normalizedLesson: Lesson = {
+      ...activeLesson,
+      title: getRealLessonTitle(activeLesson, files),
+    };
+
+    await runAction(
+      btnKey,
+      async () => {
+        const data = await generateLessonMindMap({
+          lesson: normalizedLesson,
+          relatedFiles,
+        });
+        setMindMap(data);
+        return data;
+      },
+      (err) => {
+        setErrorMsg(formatFriendlyError(err));
+      }
+    );
+
+    setLoading(false);
   };
 
   useEffect(() => {
     if (autoGenerate && activeLesson && !loading && !loadingLessons) {
       onAutoGenerateConsumed?.();
-      void handleGenerate();
+      void handleGenerate('generate-mindmap');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoGenerate, activeLesson?.id, loadingLessons]);
@@ -157,18 +174,21 @@ export const MindMapPage: React.FC<MindMapPageProps> = ({
     setExpandedNodes(next);
   };
 
+  const genState = getState('generate-mindmap');
+  const retryState = getState('retry-mindmap');
+
   return (
     <div className="space-y-6 pb-24 md:pb-10">
       <section className="rafiqi-card p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-start gap-4">
-          <div className="w-14 h-14 rounded-2xl bg-[#1E2BD6] text-white flex items-center justify-center shrink-0 shadow-sm">
-            <Network className="w-7 h-7 text-[#FFC107]" />
+          <div className="rafiqi-icon-box w-14 h-14 bg-[#1E2AD3] text-white">
+            <Network className="w-7 h-7 text-[#FFC400]" />
           </div>
           <div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0F1B4C]">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#1A1B4A]">
               خريطة ذهنية تلقائية
             </h1>
-            <p className="text-base text-[#0F1B4C]/75 mt-1">
+            <p className="text-base text-[#1A1B4A]/75 mt-1">
               عنوان الدرس في المنتصف وحوله فروع رئيسية وفرعية؛ اضغط على أي فرع لتوسيعه وقراءة شرحه.
             </p>
           </div>
@@ -188,47 +208,65 @@ export const MindMapPage: React.FC<MindMapPageProps> = ({
                 setErrorMsg('');
               }}
               aria-label="اختر الدرس للخريطة الذهنية"
-              className="min-h-[48px] px-4 rounded-xl border border-[#0F1B4C]/15 bg-[#E6F2FA]/60 font-bold text-[#0F1B4C] focus:outline-none focus:border-[#1E2BD6]"
+              className="min-h-[48px] px-4 rounded-2xl border border-[#1A1B4A]/15 bg-[#DCE8FF]/60 font-bold text-[#1A1B4A] focus:outline-none focus:border-[#1E2AD3]"
             >
               <option value="">-- اختر درساً من دروسك --</option>
               {dbLessons.map((l) => (
                 <option key={l.id} value={l.id}>
-                  {l.title}
+                  {formatLessonDropdownLabel(l, files)}
                 </option>
               ))}
             </select>
             <button
               type="button"
-              onClick={handleGenerate}
+              onClick={() => void handleGenerate('generate-mindmap')}
               disabled={loading || loadingLessons || !activeLesson}
-              className="min-h-[48px] px-5 rounded-xl rafiqi-btn-primary font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className={`min-h-[48px] px-5 rounded-2xl rafiqi-btn-primary font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${classForState(
+                genState
+              )}`}
             >
-              {loading ? (
-                <Loader2 className="w-5 h-5 animate-spin" />
+              {genState === 'loading' || loading ? (
+                <>
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                  <span>جارٍ...</span>
+                </>
+              ) : genState === 'success' ? (
+                <>
+                  <Check className="w-5 h-5" />
+                  <span>تم ✓</span>
+                </>
               ) : (
-                <Sparkles className="w-5 h-5 text-[#FFC107]" />
+                <>
+                  <Sparkles className="w-5 h-5 text-[#FFC400]" />
+                  <span>{mindMap ? 'تحديث الخريطة' : 'عرض كخريطة ذهنية'}</span>
+                </>
               )}
-              <span>{mindMap ? 'تحديث الخريطة' : 'عرض كخريطة ذهنية'}</span>
             </button>
           </div>
         )}
       </section>
 
       {errorMsg && (
-        <div className="p-4 sm:p-5 rounded-2xl bg-red-50 border border-red-200 text-red-900 font-bold text-sm sm:text-base flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="p-4 sm:p-5 rounded-2xl bg-[#FFC400]/20 border border-[#FFC400] text-[#1A1B4A] font-bold text-sm sm:text-base flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <AlertCircle className="w-5 h-5 shrink-0 text-red-600" />
+            <AlertCircle className="w-5 h-5 shrink-0 text-[#1E2AD3]" />
             <span>{errorMsg}</span>
           </div>
           {activeLesson && (
             <button
               type="button"
-              onClick={handleGenerate}
+              onClick={() => void handleGenerate('retry-mindmap')}
               disabled={loading}
-              className="min-h-[44px] px-5 rounded-xl bg-[#0F1B4C] hover:bg-[#1E2BD6] text-white font-extrabold text-sm flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-50"
+              className={`min-h-[44px] px-5 rounded-2xl rafiqi-btn-navy font-extrabold text-sm flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-50 ${classForState(
+                retryState
+              )}`}
             >
-              <RotateCcw className="w-4 h-4" />
-              <span>حاول مرة ثانية</span>
+              {retryState === 'loading' ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <RotateCcw className="w-4 h-4 text-[#FFC400]" />
+              )}
+              <span>{retryState === 'loading' ? 'جارٍ...' : 'حاول مرة ثانية'}</span>
             </button>
           )}
         </div>
@@ -236,18 +274,20 @@ export const MindMapPage: React.FC<MindMapPageProps> = ({
 
       {loadingLessons && dbLessons.length === 0 ? (
         <section className="rafiqi-card p-12 text-center space-y-3">
-          <Loader2 className="w-10 h-10 text-[#1E2BD6] animate-spin mx-auto" />
-          <p className="text-lg font-extrabold text-[#0F1B4C]">
+          <Loader2 className="w-10 h-10 text-[#1E2AD3] animate-spin mx-auto" />
+          <p className="text-lg font-extrabold text-[#1A1B4A]">
             جاري جلب دروسك المحفوظة...
           </p>
         </section>
       ) : dbLessons.length === 0 ? (
         <section className="rafiqi-card p-10 text-center space-y-4">
-          <BookOpen className="w-12 h-12 text-[#1E2BD6] mx-auto" />
-          <h2 className="text-xl font-extrabold text-[#0F1B4C]">
-            ارفع درس أولاً من صفحة دروسي
+          <div className="rafiqi-icon-box w-14 h-14 bg-[#DCE8FF] text-[#1E2AD3] mx-auto">
+            <BookOpen className="w-7 h-7" />
+          </div>
+          <h2 className="text-xl font-extrabold text-[#1A1B4A]">
+            ارفع درس أولاً من صفحة إدارة دروسي
           </h2>
-          <p className="text-base text-[#0F1B4C]/70 max-w-md mx-auto">
+          <p className="text-base text-[#1A1B4A]/70 max-w-md mx-auto">
             لا توجد دروس محفوظة في حسابك حالياً. ارفع درساً أولاً لتتمكن من تحويله لخريطة ذهنية.
           </p>
           <button
@@ -255,14 +295,14 @@ export const MindMapPage: React.FC<MindMapPageProps> = ({
             onClick={() => (onGoToLessons ? onGoToLessons() : onOpenAddLesson())}
             className="min-h-[48px] px-6 rounded-2xl rafiqi-btn-gold font-extrabold cursor-pointer"
           >
-            الذهاب إلى صفحة رفع الدروس
+            الذهاب إلى إدارة دروسي
           </button>
         </section>
       ) : loading ? (
         <section className="rafiqi-card p-12 text-center space-y-3">
-          <Loader2 className="w-10 h-10 text-[#1E2BD6] animate-spin mx-auto" />
-          <p className="text-lg font-extrabold text-[#0F1B4C]">
-            يقوم رفيقي برسم الخريطة الذهنية وتفريع الأفكار...
+          <Loader2 className="w-10 h-10 text-[#1E2AD3] animate-spin mx-auto" />
+          <p className="text-lg font-extrabold text-[#1A1B4A]">
+            يقوم رفيقي برسم الخريطة الذهنية لدرس «{activeLesson ? getRealLessonTitle(activeLesson, files) : ''}»...
           </p>
         </section>
       ) : mindMap ? (
@@ -271,23 +311,22 @@ export const MindMapPage: React.FC<MindMapPageProps> = ({
             <button
               type="button"
               onClick={() => toggleAll(true)}
-              className="min-h-[40px] px-4 rounded-xl bg-[#E6F2FA] text-[#1E2BD6] font-bold text-sm cursor-pointer"
+              className="min-h-[44px] px-4 rounded-2xl bg-[#DCE8FF] hover:bg-[#DCE8FF]/80 text-[#1E2AD3] font-bold text-sm cursor-pointer"
             >
               توسيع جميع الفروع
             </button>
             <button
               type="button"
               onClick={() => toggleAll(false)}
-              className="min-h-[40px] px-4 rounded-xl bg-slate-100 text-[#0F1B4C] font-bold text-sm cursor-pointer"
+              className="min-h-[44px] px-4 rounded-2xl bg-[#DCE8FF]/55 hover:bg-[#DCE8FF] text-[#1A1B4A] font-bold text-sm cursor-pointer"
             >
               طي الكل
             </button>
           </div>
 
-          {/* Central Node */}
           <div className="flex flex-col items-center">
-            <div className="max-w-lg w-full p-6 rounded-3xl bg-gradient-to-br from-[#0F1B4C] to-[#1E2BD6] text-white text-center shadow-lg border-4 border-[#FFC107]">
-              <span className="text-xs font-extrabold text-[#FFC107] block mb-1">
+            <div className="max-w-lg w-full p-6 rounded-3xl bg-[#1E2AD3] text-white text-center shadow-lg border-4 border-[#FFC400]">
+              <span className="text-xs font-extrabold text-[#FFC400] block mb-1">
                 عنوان الدرس المركزي
               </span>
               <h2 className="text-2xl font-extrabold">{mindMap.centerTitle}</h2>
@@ -295,10 +334,9 @@ export const MindMapPage: React.FC<MindMapPageProps> = ({
                 {mindMap.centerSummary}
               </p>
             </div>
-            <div className="w-1 h-8 bg-[#1E2BD6]/35" aria-hidden="true" />
+            <div className="w-1 h-8 bg-[#1E2AD3]/35" aria-hidden="true" />
           </div>
 
-          {/* Branches Radiating Out */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {mindMap.branches.map((branch, bIdx) => {
               const palette = BRANCH_COLORS[bIdx % BRANCH_COLORS.length];
@@ -307,13 +345,13 @@ export const MindMapPage: React.FC<MindMapPageProps> = ({
               return (
                 <div
                   key={branch.id}
-                  className="rounded-3xl border border-slate-200 bg-white shadow-sm p-4 space-y-3 flex flex-col"
+                  className="rounded-3xl border border-[#1A1B4A]/10 bg-white shadow-sm p-4 space-y-3 flex flex-col"
                 >
                   <button
                     type="button"
                     aria-expanded={isBranchOpen}
                     onClick={() => toggleNode(branch.id)}
-                    className={`w-full min-h-[56px] p-4 rounded-2xl ${palette.bg} text-white font-extrabold text-right flex items-center justify-between gap-2 shadow-sm cursor-pointer`}
+                    className={`w-full min-h-[56px] p-4 rounded-2xl ${palette.bg} font-extrabold text-right flex items-center justify-between gap-2 shadow-sm cursor-pointer`}
                   >
                     <span className="text-base">{branch.title}</span>
                     {isBranchOpen ? (
@@ -324,13 +362,12 @@ export const MindMapPage: React.FC<MindMapPageProps> = ({
                   </button>
 
                   {isBranchOpen && (
-                    <div className={`p-3.5 rounded-2xl ${palette.light} text-sm text-[#0F1B4C] leading-relaxed`}>
+                    <div className={`p-3.5 rounded-2xl ${palette.light} text-sm text-[#1A1B4A] leading-relaxed font-medium`}>
                       {branch.explanation}
                     </div>
                   )}
 
-                  {/* Sub-branches */}
-                  <div className="space-y-2 pr-3 border-r-2 border-slate-200">
+                  <div className="space-y-2 pr-3 border-r-2 border-[#1A1B4A]/15">
                     {branch.children.map((sub) => {
                       const isSubOpen = Boolean(expandedNodes[sub.id]);
                       return (
@@ -339,7 +376,7 @@ export const MindMapPage: React.FC<MindMapPageProps> = ({
                             type="button"
                             aria-expanded={isSubOpen}
                             onClick={() => toggleNode(sub.id)}
-                            className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-white text-right font-bold text-sm flex items-center justify-between gap-2 cursor-pointer ${palette.text}`}
+                            className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-[#1A1B4A]/10 bg-[#DCE8FF]/45 hover:bg-white text-right font-bold text-sm flex items-center justify-between gap-2 cursor-pointer ${palette.text}`}
                           >
                             <span>{sub.title}</span>
                             {isSubOpen ? (
@@ -349,7 +386,7 @@ export const MindMapPage: React.FC<MindMapPageProps> = ({
                             )}
                           </button>
                           {isSubOpen && (
-                            <p className="text-xs sm:text-sm text-[#0F1B4C]/85 bg-white p-3 rounded-xl border border-slate-200 leading-relaxed">
+                            <p className="text-xs sm:text-sm text-[#1A1B4A]/85 bg-white p-3 rounded-2xl border border-[#1A1B4A]/10 leading-relaxed">
                               {sub.explanation}
                             </p>
                           )}
@@ -364,8 +401,10 @@ export const MindMapPage: React.FC<MindMapPageProps> = ({
         </section>
       ) : (
         <section className="rafiqi-card p-8 text-center">
-          <p className="text-lg font-bold text-[#0F1B4C]">
-            اختر الدرس واضغط «عرض كخريطة ذهنية» لتوليد الفروع والشرح التفاعلي.
+          <p className="text-lg font-bold text-[#1A1B4A]">
+            {activeLesson
+              ? `الدرس المختار: ${formatLessonDropdownLabel(activeLesson, files)} — اضغط «عرض كخريطة ذهنية» للبدء.`
+              : 'اختر الدرس واضغط «عرض كخريطة ذهنية» لتوليد الفروع والشرح التفاعلي.'}
           </p>
         </section>
       )}

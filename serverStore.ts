@@ -75,6 +75,7 @@ export interface StoredLesson {
   id: string;
   userId: string;
   title: string;
+  subject?: string;
   videoUrl: string;
   platform: string;
   author?: string;
@@ -207,6 +208,87 @@ export interface StoredChallengeRoom {
   participants: StoredChallengeParticipant[];
 }
 
+export interface StoredHeroCrown {
+  subject: string;
+  title: string;
+  earnedAt: string;
+}
+
+export interface StoredHeroCityStat {
+  correctCount: number;
+  lastDefendedAt: string;
+  underAttack?: boolean;
+}
+
+export interface StoredHeroState {
+  userId: string;
+  character: 'warrior' | 'wizard' | 'scientist' | null;
+  gold: number;
+  power: number;
+  crowns: StoredHeroCrown[];
+  cityStats: Record<string, StoredHeroCityStat>;
+  updatedAt: string;
+}
+
+export interface StoredStudyAlarmSession {
+  id: string;
+  lessonId?: string | null;
+  lessonTitle: string;
+  minutes: number;
+  at: string;
+}
+
+export interface StoredStudyAlarm {
+  userId: string;
+  enabled: boolean;
+  timeHHMM: string;
+  lessonId: string | null;
+  startedTodayAt?: string | null;
+  todayDate: string;
+  todayMinutes: number;
+  weeklyMinutesByDay: Record<string, number>;
+  sessions: StoredStudyAlarmSession[];
+  updatedAt: string;
+}
+
+export interface StoredTeacherExam {
+  id: string;
+  userId: string;
+  subject: string;
+  styleSummary: string;
+  questions: Array<{
+    question: string;
+    difficulty: string;
+    options: string[];
+    correctIndex: number;
+    explanation: string;
+  }>;
+  predictedQuestions: Array<{
+    question: string;
+    hint: string;
+    modelAnswer: string;
+  }>;
+  createdAt: string;
+}
+
+export interface StoredParentEncouragement {
+  id: string;
+  parentName: string;
+  message: string;
+  audioBase64?: string | null;
+  mimeType?: string | null;
+  createdAt: string;
+}
+
+export interface StoredFamilyInvite {
+  code: string;
+  studentUserId: string;
+  studentName: string;
+  encouragements: StoredParentEncouragement[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface PlatformStore {
   siteSettings: {
     freeTrialDays: number;
@@ -226,6 +308,10 @@ export interface PlatformStore {
   studentStudyPlans: StoredStudyPlan[];
   studentMemories: Record<string, StoredStudentMemory>;
   challengeRooms: Record<string, StoredChallengeRoom>;
+  heroStates: Record<string, StoredHeroState>;
+  studyAlarms: Record<string, StoredStudyAlarm>;
+  teacherExams: Record<string, StoredTeacherExam[]>;
+  familyInvites: Record<string, StoredFamilyInvite>;
 }
 
 export const DEFAULT_STORE: PlatformStore = {
@@ -247,6 +333,10 @@ export const DEFAULT_STORE: PlatformStore = {
   studentStudyPlans: [],
   studentMemories: {},
   challengeRooms: {},
+  heroStates: {},
+  studyAlarms: {},
+  teacherExams: {},
+  familyInvites: {},
 };
 
 let memoryCache: PlatformStore | null = null;
@@ -279,6 +369,10 @@ export function normalizeStore(parsed: Partial<PlatformStore>): PlatformStore {
       : [],
     studentMemories: parsed.studentMemories || {},
     challengeRooms: parsed.challengeRooms || {},
+    heroStates: parsed.heroStates || {},
+    studyAlarms: parsed.studyAlarms || {},
+    teacherExams: parsed.teacherExams || {},
+    familyInvites: parsed.familyInvites || {},
   };
 }
 

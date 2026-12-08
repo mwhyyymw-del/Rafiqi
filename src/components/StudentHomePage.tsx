@@ -19,6 +19,12 @@ import {
   Trophy,
   Brain,
   Sparkles,
+  Loader2,
+  Map,
+  AlarmClock,
+  GraduationCap,
+  Footprints,
+  HeartHandshake,
 } from 'lucide-react';
 import type {
   Lesson,
@@ -30,6 +36,13 @@ import type {
   StudentProfile,
 } from '../types';
 import { DEFAULT_AVATAR_URL, updateStudentProfile } from '../services/supabaseService';
+import { useActionFeedback } from '../hooks/useActionFeedback';
+import {
+  formatDaysUntilForgetLabel,
+  formatLessonDropdownLabel,
+  getRealLessonTitle,
+  stripLeadingDarsWord,
+} from '../utils/lessonDisplay';
 
 interface StudentHomePageProps {
   profile: StudentProfile;
@@ -53,46 +66,81 @@ const SMART_FEATURES: Array<{
   iconBg: string;
 }> = [
   {
+    page: 'hero-journey',
+    title: 'رحلة البطل',
+    desc: 'اختر شخصيتك وافتح مدناً جديدة مع كل درس، واجمع الذهب والقوة وتحدّ زعيم المادة.',
+    icon: Map,
+    iconBg: 'bg-[#FFC400] text-[#1A1B4A]',
+  },
+  {
+    page: 'study-alarm',
+    title: 'منبه رفيقي (يتصل فيني)',
+    desc: 'حدد وقت مذاكرتك اليومي ليرن رفيقي وينبهك بصوته، ويحسب دقائق إنجازك حتى نهاية اليوم.',
+    icon: AlarmClock,
+    iconBg: 'bg-[#1E2AD3] text-white',
+  },
+  {
+    page: 'teacher-exam',
+    title: 'امتحان يحاكي أستاذك',
+    desc: 'ارفع اختبارات أستاذك السابقة ليحلل رفيقي أسلوبه ويصنع لك امتحاناً مشابهاً وتوقعات ذكية.',
+    icon: GraduationCap,
+    iconBg: 'bg-[#8B3DFF] text-white',
+  },
+  {
+    page: 'walking-mode',
+    title: 'ذاكر معي وأنا أمشي',
+    desc: 'وضع المشي بأزرار كبيرة وصوت واضح يقرأ لك الدرس ويسألك بالصوت أثناء المشي.',
+    icon: Footprints,
+    iconBg: 'bg-[#1E2AD3] text-white',
+  },
+  {
+    page: 'family',
+    title: 'عائلة رفيقي',
+    desc: 'شارك رابط ولي الأمر لمتابعة إنجازك وأوقات مذاكرتك وتلقي رسائل التشجيع الصوتية.',
+    icon: HeartHandshake,
+    iconBg: 'bg-[#FFC400] text-[#1A1B4A]',
+  },
+  {
     page: 'live-study',
     title: 'رفيقي يذاكر معي Live',
     desc: 'يشرح لك الدرس مقطعاً مقطعاً ويسألك بعد كل جزء، وإذا أخطأت يبسط الشرح بمثال جديد.',
     icon: Radio,
-    iconBg: 'bg-[#1E2BD6] text-white',
+    iconBg: 'bg-[#1E2AD3] text-white',
   },
   {
     page: 'podcast',
     title: 'حوّل درسك لبودكاست',
     desc: 'استمع لأي درس كحوار صوتي بين معلم يسأل وطالب يجيب حتى عند قفل الشاشة.',
     icon: Headphones,
-    iconBg: 'bg-[#7C3AED] text-white',
+    iconBg: 'bg-[#8B3DFF] text-white',
   },
   {
     page: 'oral-exam',
     title: 'امتحان شفوي بالصوت',
     desc: 'يسألك رفيقي بالصوت وتجيب بالميكروفون ليصحح لك ويمنحك درجة من 10.',
     icon: Mic,
-    iconBg: 'bg-[#FFC107] text-[#0F1B4C]',
+    iconBg: 'bg-[#FFC400] text-[#1A1B4A]',
   },
   {
     page: 'mind-map',
     title: 'خريطة ذهنية تلقائية',
     desc: 'حوّل درسك لخريطة تفاعلية: عنوان الدرس بالمنتصف وحوله فروع تتوسع بالضغط.',
     icon: Network,
-    iconBg: 'bg-[#1E2BD6] text-white',
+    iconBg: 'bg-[#1E2AD3] text-white',
   },
   {
     page: 'challenge',
     title: 'تحدي الأصدقاء',
     desc: 'أنشئ غرفة بكود وتنافس مع أصحابك في اختبار 5 دقائق مع لوحة ترتيب مباشرة.',
     icon: Trophy,
-    iconBg: 'bg-[#FFC107] text-[#0F1B4C]',
+    iconBg: 'bg-[#FFC400] text-[#1A1B4A]',
   },
   {
     page: 'memory',
     title: 'ذاكرة الرفيق',
     desc: 'يتابع المواد التي تضعف فيها وأخطاءك المتكررة وينبهك قبل نسيان أي درس.',
     icon: Brain,
-    iconBg: 'bg-[#7C3AED] text-white',
+    iconBg: 'bg-[#8B3DFF] text-white',
   },
 ];
 
@@ -115,22 +163,27 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
   const [profileError, setProfileError] = useState('');
   const avatarInputRef = useRef<HTMLInputElement>(null);
 
+  const { getState, classForState, runAction } = useActionFeedback(1500);
+
   const handleSaveName = async () => {
     const trimmed = nameInput.trim();
     if (!trimmed) return;
     setSavingProfile(true);
     setProfileError('');
-    try {
-      await updateStudentProfile(profile.userId, { fullName: trimmed });
-      onProfileUpdated({ ...profile, fullName: trimmed });
-      setEditingName(false);
-    } catch (err) {
-      setProfileError(
-        err instanceof Error ? err.message : 'تعذر حفظ الاسم، حاول مرة أخرى.'
-      );
-    } finally {
-      setSavingProfile(false);
-    }
+    await runAction(
+      'save-name',
+      async () => {
+        await updateStudentProfile(profile.userId, { fullName: trimmed });
+        onProfileUpdated({ ...profile, fullName: trimmed });
+        setEditingName(false);
+      },
+      (err) => {
+        setProfileError(
+          err instanceof Error ? err.message : 'تعذر حفظ الاسم، حاول مرة أخرى.'
+        );
+      }
+    );
+    setSavingProfile(false);
   };
 
   const handleAvatarChange = (file: File | undefined) => {
@@ -167,17 +220,37 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
     reader.readAsDataURL(file);
   };
 
+  const topAlert = memory?.alerts?.[0];
+  const topAlertLesson = topAlert
+    ? lessons.find((l) => l.id === topAlert.lessonId)
+    : undefined;
+  const topAlertCleanTitle = topAlert
+    ? stripLeadingDarsWord(
+        topAlertLesson
+          ? getRealLessonTitle(topAlertLesson, files)
+          : topAlert.lessonTitle || ''
+      ) || 'الدرس المحفوظ'
+    : '';
+  const topAlertDaysText = topAlert
+    ? formatDaysUntilForgetLabel(topAlert.daysUntilForget)
+    : '';
+
+  const saveNameState = getState('save-name');
+
   return (
     <div className="space-y-6 pb-24 md:pb-10">
       {profileError && (
-        <section className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-sm font-bold flex items-center gap-2.5">
-          <AlertCircle className="w-5 h-5 shrink-0 text-red-600" />
+        <section className="p-4 rounded-2xl bg-[#FFC400]/20 border border-[#FFC400] text-[#1A1B4A] text-sm font-bold flex items-center gap-2.5">
+          <AlertCircle className="w-5 h-5 shrink-0 text-[#1E2AD3]" />
           <span>{profileError}</span>
         </section>
       )}
+
       {notifications.length > 0 && (
-        <section className="rafiqi-card p-4 sm:p-5 bg-[#FFC107] text-[#0F1B4C] flex items-start gap-3">
-          <Bell className="w-6 h-6 shrink-0 mt-0.5" />
+        <section className="rafiqi-card p-4 sm:p-5 bg-[#FFC400] text-[#1A1B4A] flex items-start gap-3">
+          <div className="rafiqi-icon-box w-11 h-11 bg-[#1A1B4A] text-[#FFC400]">
+            <Bell className="w-5 h-5" />
+          </div>
           <div className="min-w-0 flex-1">
             <p className="font-extrabold text-base">{notifications[0].title}</p>
             <p className="text-sm sm:text-base font-medium mt-0.5">
@@ -187,34 +260,32 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
         </section>
       )}
 
-      {/* Companion Memory Forgetting Alert Banner */}
-      {memory && memory.alerts.length > 0 && (
-        <section className="rafiqi-card p-4 sm:p-5 bg-gradient-to-l from-[#FFF8E1] to-white border-2 border-[#FFC107] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {topAlert && (
+        <section className="rafiqi-card p-4 sm:p-5 bg-white border-2 border-[#FFC400] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-[#FFC107] text-[#0F1B4C] flex items-center justify-center shrink-0">
+            <div className="rafiqi-icon-box w-12 h-12 bg-[#FFC400] text-[#1A1B4A]">
               <Brain className="w-6 h-6" />
             </div>
             <div>
-              <p className="text-xs font-extrabold text-[#7C3AED]">
+              <p className="text-xs font-extrabold text-[#8B3DFF]">
                 تنبيه ذاكرة الرفيق
               </p>
-              <p className="text-base font-extrabold text-[#0F1B4C] mt-0.5">
-                {memory.alerts[0].message}
+              <p className="text-base font-extrabold text-[#1A1B4A] mt-0.5">
+                انت بتنسى درس {topAlertCleanTitle} {topAlertDaysText}، راجعه الآن
               </p>
             </div>
           </div>
           <button
             type="button"
-            onClick={() => onQuickReview(memory.alerts[0].lessonId)}
-            className="min-h-[44px] px-5 rounded-xl bg-[#0F1B4C] hover:bg-[#1E2BD6] text-white font-extrabold text-sm flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+            onClick={() => onQuickReview(topAlertLesson?.id || topAlert.lessonId)}
+            className="min-h-[44px] px-5 rounded-2xl rafiqi-btn-navy font-extrabold text-sm flex items-center justify-center gap-2 shrink-0 cursor-pointer"
           >
-            <Sparkles className="w-4 h-4 text-[#FFC107]" />
+            <Sparkles className="w-4 h-4 text-[#FFC400]" />
             <span>مراجعة سريعة</span>
           </button>
         </section>
       )}
 
-      {/* Student Profile Hero Card */}
       <section className="rafiqi-card p-6 sm:p-8">
         <div className="flex flex-col sm:flex-row items-center sm:items-start gap-6">
           <div className="relative shrink-0">
@@ -225,7 +296,7 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
               onError={(e) => {
                 (e.currentTarget as HTMLImageElement).src = DEFAULT_AVATAR_URL;
               }}
-              className="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl object-cover border-4 border-[#AED6F1]/70 shadow-sm"
+              className="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl object-cover border-4 border-[#DCE8FF] shadow-sm"
             />
             <input
               ref={avatarInputRef}
@@ -238,14 +309,14 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
               type="button"
               onClick={() => avatarInputRef.current?.click()}
               aria-label="تغيير الصورة الشخصية"
-              className="absolute -bottom-2 -left-2 min-w-[44px] min-h-[44px] rounded-2xl bg-[#FFC107] text-[#0F1B4C] shadow-md flex items-center justify-center hover:bg-[#F5B500] cursor-pointer"
+              className="absolute -bottom-2 -left-2 min-w-[44px] min-h-[44px] rounded-2xl rafiqi-btn-gold shadow-md flex items-center justify-center cursor-pointer"
             >
               <Camera className="w-5 h-5" />
             </button>
           </div>
 
           <div className="flex-1 text-center sm:text-right w-full">
-            <p className="text-sm font-bold text-[#7C3AED] mb-1">
+            <p className="text-sm font-bold text-[#8B3DFF] mb-1">
               الصفحة الشخصية للطالب
             </p>
 
@@ -255,16 +326,22 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
                   type="text"
                   value={nameInput}
                   onChange={(e) => setNameInput(e.target.value)}
-                  className="min-h-[48px] px-4 rounded-xl border border-[#1E2BD6] text-[#0F1B4C] font-bold text-lg focus:outline-none"
+                  className="min-h-[48px] px-4 rounded-2xl border border-[#1E2AD3] text-[#1A1B4A] font-bold text-lg focus:outline-none"
                 />
                 <button
                   type="button"
                   disabled={savingProfile}
-                  onClick={handleSaveName}
+                  onClick={() => void handleSaveName()}
                   aria-label="حفظ الاسم"
-                  className="min-w-[48px] min-h-[48px] rounded-xl bg-[#1E2BD6] text-white flex items-center justify-center cursor-pointer"
+                  className={`min-w-[48px] min-h-[48px] rounded-2xl rafiqi-btn-primary flex items-center justify-center cursor-pointer ${classForState(
+                    saveNameState
+                  )}`}
                 >
-                  <Check className="w-5 h-5" />
+                  {savingProfile ? (
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  ) : (
+                    <Check className="w-5 h-5" />
+                  )}
                 </button>
                 <button
                   type="button"
@@ -273,14 +350,14 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
                     setEditingName(false);
                   }}
                   aria-label="إلغاء التعديل"
-                  className="min-w-[48px] min-h-[48px] rounded-xl bg-slate-100 text-[#0F1B4C] flex items-center justify-center cursor-pointer"
+                  className="min-w-[48px] min-h-[48px] rounded-2xl bg-[#DCE8FF] text-[#1A1B4A] flex items-center justify-center cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
             ) : (
               <div className="flex items-center justify-center sm:justify-start gap-2">
-                <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0F1B4C]">
+                <h1 className="text-2xl sm:text-3xl font-extrabold text-[#1A1B4A]">
                   مرحباً، {profile.fullName}
                 </h1>
                 <button
@@ -290,18 +367,18 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
                     setEditingName(true);
                   }}
                   aria-label="تعديل الاسم"
-                  className="min-w-[44px] min-h-[44px] rounded-xl text-[#0F1B4C]/60 hover:text-[#1E2BD6] hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                  className="min-w-[44px] min-h-[44px] rounded-2xl text-[#1A1B4A]/65 hover:text-[#1E2AD3] hover:bg-[#DCE8FF] flex items-center justify-center cursor-pointer"
                 >
                   <Pencil className="w-4 h-4" />
                 </button>
               </div>
             )}
 
-            <p className="text-base text-[#0F1B4C]/80 mt-2 leading-relaxed">
+            <p className="text-base text-[#1A1B4A]/80 mt-2 leading-relaxed">
               {bot.greeting}
             </p>
 
-            <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-center sm:justify-start gap-3 text-sm font-medium text-[#0F1B4C]/70 tabular-nums">
+            <div className="mt-4 pt-4 border-t border-[#1A1B4A]/10 flex flex-wrap items-center justify-center sm:justify-start gap-3 text-sm font-medium text-[#1A1B4A]/70 tabular-nums">
               <span>{lessons.length} دروس محفوظة</span>
               <span aria-hidden="true">·</span>
               <span>{files.length} ملفات وصور</span>
@@ -312,14 +389,12 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
         </div>
       </section>
 
-      {/* 4 Big Primary Action Buttons */}
       <section aria-label="الإجراءات الرئيسية">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {/* 1. بوتي (دردشة) */}
           <button
             type="button"
             onClick={() => onNavigate('chat')}
-            className="min-h-[120px] p-6 rounded-3xl bg-[#1E2BD6] hover:bg-[#1723B5] text-white text-right shadow-lg transition-transform active:scale-[0.99] flex items-center justify-between gap-4 cursor-pointer"
+            className="min-h-[120px] p-6 rounded-3xl rafiqi-btn-primary text-right shadow-lg flex items-center justify-between gap-4 cursor-pointer"
           >
             <div className="space-y-1.5">
               <span className="block text-xl sm:text-2xl font-extrabold">
@@ -330,34 +405,32 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
               </span>
             </div>
             <div className="w-16 h-16 rounded-2xl bg-white/15 flex items-center justify-center shrink-0">
-              <Bot className="w-9 h-9 text-[#FFC107]" />
+              <Bot className="w-9 h-9 text-[#FFC400]" />
             </div>
           </button>
 
-          {/* 2. أضف درس جديد */}
           <button
             type="button"
             onClick={onOpenAddLesson}
-            className="min-h-[120px] p-6 rounded-3xl bg-[#FFC107] hover:bg-[#F5B500] text-[#0F1B4C] text-right shadow-lg transition-transform active:scale-[0.99] flex items-center justify-between gap-4 cursor-pointer"
+            className="min-h-[120px] p-6 rounded-3xl rafiqi-btn-gold text-right shadow-lg flex items-center justify-between gap-4 cursor-pointer"
           >
             <div className="space-y-1.5">
               <span className="block text-xl sm:text-2xl font-extrabold">
                 أضف درس جديد
               </span>
-              <span className="block text-sm sm:text-base text-[#0F1B4C]/85 font-medium">
+              <span className="block text-sm sm:text-base text-[#1A1B4A]/85 font-medium">
                 الصق رابط يوتيوب أو أي منصة فيديو
               </span>
             </div>
-            <div className="w-16 h-16 rounded-2xl bg-[#0F1B4C]/10 flex items-center justify-center shrink-0">
-              <Link2 className="w-9 h-9 text-[#0F1B4C]" />
+            <div className="w-16 h-16 rounded-2xl bg-[#1A1B4A]/10 flex items-center justify-center shrink-0">
+              <Link2 className="w-9 h-9 text-[#1A1B4A]" />
             </div>
           </button>
 
-          {/* 3. ارفع ملف أو صورة والبوت يتعرف عليها */}
           <button
             type="button"
             onClick={onOpenUploadFile}
-            className="min-h-[120px] p-6 rounded-3xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-right shadow-lg transition-transform active:scale-[0.99] flex items-center justify-between gap-4 cursor-pointer"
+            className="min-h-[120px] p-6 rounded-3xl rafiqi-btn-violet text-right shadow-lg flex items-center justify-between gap-4 cursor-pointer"
           >
             <div className="space-y-1.5">
               <span className="block text-xl sm:text-2xl font-extrabold">
@@ -368,35 +441,33 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
               </span>
             </div>
             <div className="w-16 h-16 rounded-2xl bg-white/15 flex items-center justify-center shrink-0">
-              <UploadCloud className="w-9 h-9 text-[#FFC107]" />
+              <UploadCloud className="w-9 h-9 text-[#FFC400]" />
             </div>
           </button>
 
-          {/* 4. دروسي السابقة */}
           <button
             type="button"
             onClick={() => onNavigate('lessons')}
-            className="min-h-[120px] p-6 rounded-3xl bg-white hover:bg-slate-50 text-[#0F1B4C] text-right shadow-lg border border-white transition-transform active:scale-[0.99] flex items-center justify-between gap-4 cursor-pointer"
+            className="min-h-[120px] p-6 rounded-3xl bg-white hover:bg-[#DCE8FF]/40 text-[#1A1B4A] text-right shadow-lg border border-[#1A1B4A]/10 flex items-center justify-between gap-4 cursor-pointer"
           >
             <div className="space-y-1.5">
               <span className="block text-xl sm:text-2xl font-extrabold">
-                دروسي السابقة
+                إدارة دروسي
               </span>
-              <span className="block text-sm sm:text-base text-[#0F1B4C]/75">
-                استعرض جميع دروسك مرتبة من الأحدث للأقدم
+              <span className="block text-sm sm:text-base text-[#1A1B4A]/75">
+                عرض الدروس وتعديل العنوان والمادة أو حذف الدرس
               </span>
             </div>
-            <div className="w-16 h-16 rounded-2xl bg-[#1E2BD6]/10 flex items-center justify-center shrink-0">
-              <BookOpen className="w-9 h-9 text-[#1E2BD6]" />
+            <div className="w-16 h-16 rounded-2xl bg-[#DCE8FF] flex items-center justify-center shrink-0">
+              <BookOpen className="w-9 h-9 text-[#1E2AD3]" />
             </div>
           </button>
         </div>
       </section>
 
-      {/* 6 New Smart Features Grid */}
       <section aria-label="ميزات رفيقي الذكية" className="space-y-4">
         <div className="flex items-center justify-between gap-3">
-          <h2 className="text-xl sm:text-2xl font-extrabold text-[#0F1B4C]">
+          <h2 className="text-xl sm:text-2xl font-extrabold text-[#1A1B4A]">
             أدوات المذاكرة والتحديات الذكية
           </h2>
         </div>
@@ -407,19 +478,17 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
             return (
               <article
                 key={feat.page}
-                className="rafiqi-card p-5 flex flex-col justify-between gap-4 border border-white hover:border-[#1E2BD6]/25 transition-colors"
+                className="rafiqi-card p-6 flex flex-col justify-between gap-5 border border-[#1A1B4A]/10 hover:border-[#1E2AD3]/30 transition-colors"
               >
-                <div className="space-y-3">
-                  <div
-                    className={`w-12 h-12 rounded-2xl flex items-center justify-center shadow-sm ${feat.iconBg}`}
-                  >
+                <div className="flex items-start gap-4">
+                  <div className={`rafiqi-icon-box ${feat.iconBg}`}>
                     <Icon className="w-6 h-6" />
                   </div>
-                  <div>
-                    <h3 className="text-lg font-extrabold text-[#0F1B4C]">
+                  <div className="min-w-0 flex-1">
+                    <h3 className="text-lg font-extrabold text-[#1A1B4A]">
                       {feat.title}
                     </h3>
-                    <p className="text-sm text-[#0F1B4C]/75 mt-1 leading-relaxed">
+                    <p className="text-sm text-[#1A1B4A]/75 mt-1 leading-relaxed">
                       {feat.desc}
                     </p>
                   </div>
@@ -427,7 +496,7 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate(feat.page)}
-                  className="min-h-[44px] w-full px-4 rounded-xl rafiqi-btn-primary font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                  className="min-h-[44px] w-full px-4 rounded-2xl rafiqi-btn-primary font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <span>جرب الآن</span>
                   <ArrowLeft className="w-4 h-4" />
@@ -438,18 +507,22 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
         </div>
       </section>
 
-      {/* Recent Lessons & Uploaded Files Quick List */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="rafiqi-card p-6">
           <div className="flex items-center justify-between gap-3 mb-4">
-            <h2 className="text-xl font-extrabold text-[#0F1B4C]">
-              أحدث دروسك
-            </h2>
+            <div className="flex items-center gap-3">
+              <div className="rafiqi-icon-box w-10 h-10 bg-[#1E2AD3] text-white">
+                <BookOpen className="w-5 h-5 text-[#FFC400]" />
+              </div>
+              <h2 className="text-xl font-extrabold text-[#1A1B4A]">
+                أحدث دروسك
+              </h2>
+            </div>
             {lessons.length > 0 && (
               <button
                 type="button"
                 onClick={() => onNavigate('lessons')}
-                className="min-h-[44px] px-3 text-sm font-bold text-[#1E2BD6] hover:underline flex items-center gap-1 cursor-pointer"
+                className="min-h-[44px] px-3 text-sm font-bold text-[#1E2AD3] hover:underline flex items-center gap-1 cursor-pointer"
               >
                 <span>عرض الكل</span>
                 <ArrowLeft className="w-4 h-4" />
@@ -458,32 +531,32 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
           </div>
 
           {lessons.length === 0 ? (
-            <div className="py-8 text-center text-[#0F1B4C]/65">
+            <div className="py-8 text-center text-[#1A1B4A]/65">
               <p className="text-base font-medium">
                 لم تضف أي دروس بعد. اضغط على «أضف درس جديد» للبدء!
               </p>
             </div>
           ) : (
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-[#1A1B4A]/10">
               {lessons.slice(0, 3).map((lesson) => (
                 <button
                   key={lesson.id}
                   type="button"
                   onClick={() => onNavigate('chat', lesson.id)}
-                  className="w-full py-3.5 text-right flex items-center justify-between gap-3 hover:bg-slate-50/80 rounded-xl px-2 transition-colors cursor-pointer"
+                  className="w-full py-3.5 text-right flex items-center justify-between gap-3 hover:bg-[#DCE8FF]/45 rounded-2xl px-2 transition-colors cursor-pointer"
                 >
                   <div className="min-w-0">
-                    <p className="font-bold text-base text-[#0F1B4C] truncate">
-                      {lesson.title}
+                    <p className="font-bold text-base text-[#1A1B4A] truncate">
+                      {formatLessonDropdownLabel(lesson, files)}
                     </p>
-                    <p className="text-sm text-[#0F1B4C]/65 mt-0.5 tabular-nums">
+                    <p className="text-sm text-[#1A1B4A]/65 mt-0.5 tabular-nums">
                       {lesson.platform} ·{' '}
                       {new Date(
                         lesson.publishedAt || lesson.createdAt
                       ).toLocaleDateString('ar-EG')}
                     </p>
                   </div>
-                  <ArrowLeft className="w-5 h-5 text-[#1E2BD6] shrink-0" />
+                  <ArrowLeft className="w-5 h-5 text-[#1E2AD3] shrink-0" />
                 </button>
               ))}
             </div>
@@ -492,39 +565,44 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
 
         <section className="rafiqi-card p-6">
           <div className="flex items-center justify-between gap-3 mb-4">
-            <h2 className="text-xl font-extrabold text-[#0F1B4C]">
-              ملفاتك وصورك المحللة
-            </h2>
+            <div className="flex items-center gap-3">
+              <div className="rafiqi-icon-box w-10 h-10 bg-[#8B3DFF] text-white">
+                <FileText className="w-5 h-5 text-[#FFC400]" />
+              </div>
+              <h2 className="text-xl font-extrabold text-[#1A1B4A]">
+                ملفاتك وصورك المحللة
+              </h2>
+            </div>
             <button
               type="button"
               onClick={onOpenUploadFile}
-              className="min-h-[44px] px-3 text-sm font-bold text-[#7C3AED] hover:underline cursor-pointer"
+              className="min-h-[44px] px-3 text-sm font-bold text-[#8B3DFF] hover:underline cursor-pointer"
             >
               + رفع ملف
             </button>
           </div>
 
           {files.length === 0 ? (
-            <div className="py-8 text-center text-[#0F1B4C]/65">
+            <div className="py-8 text-center text-[#1A1B4A]/65">
               <p className="text-base font-medium">
                 ارفع صورة سبورة أو ملف PDF وسيحفظه رفيقي هنا لك.
               </p>
             </div>
           ) : (
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-[#1A1B4A]/10">
               {files.slice(0, 3).map((file) => (
                 <div
                   key={file.id}
                   className="py-3.5 flex items-start gap-3 px-2"
                 >
-                  <div className="w-10 h-10 rounded-xl bg-[#7C3AED]/10 text-[#7C3AED] flex items-center justify-center shrink-0 mt-0.5">
+                  <div className="w-10 h-10 rounded-xl bg-[#DCE8FF] text-[#1E2AD3] flex items-center justify-center shrink-0 mt-0.5">
                     <FileText className="w-5 h-5" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p className="font-bold text-base text-[#0F1B4C] truncate">
+                    <p className="font-bold text-base text-[#1A1B4A] truncate">
                       {file.fileName}
                     </p>
-                    <p className="text-sm text-[#0F1B4C]/70 line-clamp-2 mt-0.5">
+                    <p className="text-sm text-[#1A1B4A]/70 line-clamp-2 mt-0.5">
                       {file.summary || 'تم تحليل الملف بنجاح'}
                     </p>
                   </div>

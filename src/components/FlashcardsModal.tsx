@@ -40,32 +40,32 @@ export const FlashcardsModal: React.FC<FlashcardsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#0F1B4C]/50 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-[#1A1B4A]/55 backdrop-blur-sm flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="flashcards-title"
     >
       <div className="w-full max-w-lg bg-white rounded-3xl shadow-2xl p-6">
-        <div className="flex items-center justify-between gap-3 pb-4 border-b border-slate-100">
+        <div className="flex items-center justify-between gap-3 pb-4 border-b border-[#DCE8FF]">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-[#7C3AED]/10 text-[#7C3AED] flex items-center justify-center shrink-0">
-              <Layers className="w-5 h-5" />
+            <div className="rafiqi-icon-box bg-[#8B3DFF] text-white">
+              <Layers className="w-5 h-5 text-[#FFC400]" />
             </div>
             <div className="min-w-0">
               <h2
                 id="flashcards-title"
-                className="text-lg font-extrabold text-[#0F1B4C]"
+                className="text-lg font-extrabold text-[#1A1B4A]"
               >
                 بطاقات المراجعة
               </h2>
-              <p className="text-sm text-[#0F1B4C]/70 truncate">{lessonTitle}</p>
+              <p className="text-sm text-[#1A1B4A]/70 truncate">{lessonTitle}</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="إغلاق"
-            className="min-w-[44px] min-h-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-[#0F1B4C] cursor-pointer"
+            className="min-w-[44px] min-h-[44px] rounded-xl bg-[#DCE8FF] hover:bg-[#1E2AD3] text-[#1A1B4A] hover:text-white flex items-center justify-center cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -73,7 +73,7 @@ export const FlashcardsModal: React.FC<FlashcardsModalProps> = ({
 
         {current ? (
           <div className="mt-5">
-            <div className="flex items-center justify-between text-sm font-bold text-[#0F1B4C]/70 mb-3 tabular-nums">
+            <div className="flex items-center justify-between text-sm font-bold text-[#1A1B4A]/70 mb-3 tabular-nums">
               <span>
                 بطاقة {index + 1} من {cards.length}
               </span>
@@ -91,8 +91,8 @@ export const FlashcardsModal: React.FC<FlashcardsModalProps> = ({
                 }`}
               >
                 {/* Front */}
-                <div className="absolute inset-0 backface-hidden rounded-3xl bg-gradient-to-br from-[#1E2BD6] to-[#7C3AED] text-white p-6 flex flex-col items-center justify-center shadow-lg">
-                  <span className="text-sm font-bold text-[#FFC107] mb-3">
+                <div className="absolute inset-0 backface-hidden rounded-3xl bg-[#1E2AD3] text-white p-6 flex flex-col items-center justify-center shadow-lg">
+                  <span className="text-sm font-bold text-[#FFC400] mb-3">
                     السؤال / المفهوم
                   </span>
                   <p className="text-xl sm:text-2xl font-extrabold leading-relaxed">
@@ -105,8 +105,8 @@ export const FlashcardsModal: React.FC<FlashcardsModalProps> = ({
                 </div>
 
                 {/* Back */}
-                <div className="absolute inset-0 backface-hidden rotate-y-180 rounded-3xl bg-[#AED6F1]/35 border-2 border-[#1E2BD6] text-[#0F1B4C] p-6 flex flex-col items-center justify-center shadow-lg">
-                  <span className="text-sm font-bold text-[#1E2BD6] mb-3">
+                <div className="absolute inset-0 backface-hidden rotate-y-180 rounded-3xl bg-[#DCE8FF] border-2 border-[#1E2AD3] text-[#1A1B4A] p-6 flex flex-col items-center justify-center shadow-lg">
+                  <span className="text-sm font-bold text-[#1E2AD3] mb-3">
                     الإجابة من الدرس
                   </span>
                   <p className="text-lg sm:text-xl font-bold leading-relaxed">
@@ -120,7 +120,7 @@ export const FlashcardsModal: React.FC<FlashcardsModalProps> = ({
               <button
                 type="button"
                 onClick={() => setShowHint((h) => !h)}
-                className="min-h-[44px] px-4 rounded-xl text-sm font-bold text-[#7C3AED] hover:bg-[#7C3AED]/10 flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl text-sm font-bold text-[#8B3DFF] hover:bg-[#DCE8FF] flex items-center gap-1.5 cursor-pointer"
               >
                 <HelpCircle className="w-4 h-4" />
                 <span>{showHint ? current.hint : 'عرض تلميح سريع'}</span>
@@ -131,7 +131,7 @@ export const FlashcardsModal: React.FC<FlashcardsModalProps> = ({
               <button
                 type="button"
                 onClick={goPrev}
-                className="min-h-[52px] rounded-2xl bg-slate-100 hover:bg-slate-200 text-[#0F1B4C] font-bold text-base flex items-center justify-center gap-2 cursor-pointer"
+                className="min-h-[52px] rounded-2xl bg-[#DCE8FF] hover:bg-[#1E2AD3] text-[#1A1B4A] hover:text-white font-bold text-base flex items-center justify-center gap-2 cursor-pointer"
               >
                 <ChevronRight className="w-5 h-5" />
                 <span>السابق</span>
@@ -147,7 +147,7 @@ export const FlashcardsModal: React.FC<FlashcardsModalProps> = ({
             </div>
           </div>
         ) : (
-          <p className="py-10 text-center text-[#0F1B4C]/70">
+          <p className="py-10 text-center text-[#1A1B4A]/70">
             لا توجد بطاقات متاحة لهذا الدرس حالياً.
           </p>
         )}

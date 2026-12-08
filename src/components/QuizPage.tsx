@@ -7,9 +7,16 @@ import {
   RotateCcw,
   Award,
   AlertCircle,
+  Check,
 } from 'lucide-react';
 import { generateQuiz } from '../services/apiService';
 import { saveQuizResult } from '../services/supabaseService';
+import { useActionFeedback } from '../hooks/useActionFeedback';
+import {
+  formatLessonDropdownLabel,
+  getRealLessonTitle,
+  isPlaceholderTitle,
+} from '../utils/lessonDisplay';
 import type { Lesson, QuizQuestion, QuizRecord, StudentFile } from '../types';
 
 interface QuizPageProps {
@@ -43,6 +50,8 @@ export const QuizPage: React.FC<QuizPageProps> = ({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+  const { getState, classForState, runAction } = useActionFeedback(1500);
+
   useEffect(() => {
     if (!selectedLessonId && lessons.length > 0) {
       onSelectLesson(lessons[0].id);
@@ -59,26 +68,37 @@ export const QuizPage: React.FC<QuizPageProps> = ({
     setErrorMsg('');
     setSubmitted(false);
     setAnswers({});
-    try {
-      const relatedFiles = files.filter(
-        (f) => f.lessonId === activeLesson.id || !f.lessonId
-      );
-      const { questions: generated } = await generateQuiz({
-        lesson: activeLesson,
-        relatedFiles,
-      });
-      setQuestions(generated);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'تعذر إنشاء الاختبار حالياً.'
-      );
-    } finally {
-      setLoading(false);
-    }
+
+    const normalizedLesson: Lesson = {
+      ...activeLesson,
+      title: getRealLessonTitle(activeLesson, files),
+    };
+
+    await runAction(
+      'start-quiz',
+      async () => {
+        const relatedFiles = files.filter(
+          (f) => f.lessonId === activeLesson.id || !f.lessonId
+        );
+        const { questions: generated } = await generateQuiz({
+          lesson: normalizedLesson,
+          relatedFiles,
+        });
+        setQuestions(generated);
+        return generated;
+      },
+      (err) => {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'تعذر إنشاء الاختبار حالياً.'
+        );
+      }
+    );
+
+    setLoading(false);
   };
 
   const handleSubmitQuiz = async () => {
-    if (questions.length === 0) return;
+    if (questions.length === 0 || saving) return;
     setSubmitted(true);
 
     const score = questions.reduce((acc, q, idx) => {
@@ -87,22 +107,29 @@ export const QuizPage: React.FC<QuizPageProps> = ({
 
     setSaving(true);
     setErrorMsg('');
-    try {
-      const record = await saveQuizResult(userId, {
-        lessonId: activeLesson?.id || null,
-        lessonTitle: activeLesson?.title || 'اختبار درس',
-        score,
-        totalQuestions: questions.length,
-        questions,
-      });
-      onQuizSaved(record);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'تعذر حفظ نتيجة الاختبار.'
-      );
-    } finally {
-      setSaving(false);
-    }
+    await runAction(
+      'submit-quiz',
+      async () => {
+        const realTitle = activeLesson
+          ? getRealLessonTitle(activeLesson, files)
+          : 'اختبار تدريبي';
+        const record = await saveQuizResult(userId, {
+          lessonId: activeLesson?.id || null,
+          lessonTitle: realTitle,
+          score,
+          totalQuestions: questions.length,
+          questions,
+        });
+        onQuizSaved(record);
+        return record;
+      },
+      (err) => {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'تعذر حفظ نتيجة الاختبار.'
+        );
+      }
+    );
+    setSaving(false);
   };
 
   const scoreCount = questions.reduce(
@@ -113,18 +140,25 @@ export const QuizPage: React.FC<QuizPageProps> = ({
   const allAnswered =
     questions.length > 0 && Object.keys(answers).length === questions.length;
 
+  const startState = getState('start-quiz');
+  const submitState = getState('submit-quiz');
+
   return (
     <div className="space-y-6 pb-24 md:pb-10">
-      {/* Header & Lesson Picker */}
       <section className="rafiqi-card p-6">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0F1B4C]">
-              اختبار الدرس (5 أسئلة)
-            </h1>
-            <p className="text-base text-[#0F1B4C]/75 mt-1">
-              أسئلة متدرجة الصعوبة (سهل · متوسط · صعب) من محتوى درسك فقط
-            </p>
+          <div className="flex items-start gap-4">
+            <div className="rafiqi-icon-box bg-[#FFC400] text-[#1A1B4A]">
+              <ClipboardCheck className="w-6 h-6" />
+            </div>
+            <div>
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-[#1A1B4A]">
+                اختبار الدرس (5 أسئلة)
+              </h1>
+              <p className="text-base text-[#1A1B4A]/75 mt-1">
+                أسئلة متدرجة الصعوبة (سهل · متوسط · صعب) من محتوى درسك فقط
+              </p>
+            </div>
           </div>
 
           <div className="flex flex-col sm:flex-row gap-3">
@@ -139,24 +173,31 @@ export const QuizPage: React.FC<QuizPageProps> = ({
                     setSubmitted(false);
                     setAnswers({});
                   }}
-                  className="min-h-[52px] px-4 rounded-2xl border border-slate-200 bg-slate-50 text-[#0F1B4C] font-bold text-base focus:outline-none focus:ring-2 focus:ring-[#1E2BD6]"
+                  className="min-h-[52px] px-4 rounded-2xl border border-[#DCE8FF] bg-[#DCE8FF]/35 text-[#1A1B4A] font-bold text-base focus:outline-none focus:ring-2 focus:ring-[#1E2AD3]"
                 >
                   {lessons.map((l) => (
                     <option key={l.id} value={l.id}>
-                      {l.title}
+                      {formatLessonDropdownLabel(l, files)}
                     </option>
                   ))}
                 </select>
                 <button
                   type="button"
                   disabled={loading}
-                  onClick={handleStartQuiz}
-                  className="min-h-[52px] px-6 rounded-2xl rafiqi-btn-gold font-extrabold text-base flex items-center justify-center gap-2 shadow-sm shrink-0 cursor-pointer"
+                  onClick={() => void handleStartQuiz()}
+                  className={`min-h-[52px] px-6 rounded-2xl rafiqi-btn-gold font-extrabold text-base flex items-center justify-center gap-2 shadow-sm shrink-0 cursor-pointer ${classForState(
+                    startState
+                  )}`}
                 >
-                  {loading ? (
+                  {startState === 'loading' || loading ? (
                     <>
                       <Loader2 className="w-5 h-5 animate-spin" />
-                      <span>جاري إعداد الأسئلة...</span>
+                      <span>جارٍ...</span>
+                    </>
+                  ) : startState === 'success' ? (
+                    <>
+                      <Check className="w-5 h-5" />
+                      <span>تم ✓</span>
                     </>
                   ) : (
                     <>
@@ -181,20 +222,19 @@ export const QuizPage: React.FC<QuizPageProps> = ({
         </div>
 
         {errorMsg && (
-          <div className="mt-4 p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-sm font-medium flex items-center gap-2.5">
-            <AlertCircle className="w-5 h-5 shrink-0 text-red-600" />
+          <div className="mt-4 p-3.5 rounded-2xl bg-[#8B3DFF]/10 border border-[#8B3DFF]/30 text-[#1A1B4A] text-sm font-bold flex items-center gap-2.5">
+            <AlertCircle className="w-5 h-5 shrink-0 text-[#8B3DFF]" />
             <span>{errorMsg}</span>
           </div>
         )}
       </section>
 
-      {/* Score Banner after Submission */}
       {submitted && questions.length > 0 && (
-        <section className="rafiqi-card p-6 bg-gradient-to-l from-[#1E2BD6] to-[#7C3AED] text-white">
+        <section className="rafiqi-card p-6 bg-[#1E2AD3] text-white">
           <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
             <div className="flex items-center gap-4">
               <div className="w-16 h-16 rounded-2xl bg-white/15 flex items-center justify-center shrink-0">
-                <Award className="w-9 h-9 text-[#FFC107]" />
+                <Award className="w-9 h-9 text-[#FFC400]" />
               </div>
               <div>
                 <h2 className="text-2xl font-extrabold tabular-nums">
@@ -209,8 +249,8 @@ export const QuizPage: React.FC<QuizPageProps> = ({
             </div>
             <button
               type="button"
-              onClick={handleStartQuiz}
-              className="min-h-[50px] px-5 rounded-2xl bg-[#FFC107] text-[#0F1B4C] font-extrabold text-base flex items-center gap-2 cursor-pointer"
+              onClick={() => void handleStartQuiz()}
+              className="min-h-[50px] px-5 rounded-2xl rafiqi-btn-gold font-extrabold text-base flex items-center gap-2 cursor-pointer"
             >
               <RotateCcw className="w-5 h-5" />
               <span>إعادة الاختبار بأسئلة جديدة</span>
@@ -219,19 +259,18 @@ export const QuizPage: React.FC<QuizPageProps> = ({
         </section>
       )}
 
-      {/* Active Questions */}
       {questions.length > 0 && (
         <div className="space-y-4">
           {questions.map((q, qIdx) => {
             const chosen = answers[qIdx];
             return (
               <article key={qIdx} className="rafiqi-card p-6">
-                <div className="flex items-center justify-between gap-3 text-sm font-bold text-[#7C3AED] mb-2 tabular-nums">
+                <div className="flex items-center justify-between gap-3 text-sm font-bold text-[#8B3DFF] mb-2 tabular-nums">
                   <span>السؤال {qIdx + 1} من {questions.length}</span>
                   <span>المستوى: {q.difficulty}</span>
                 </div>
 
-                <h3 className="text-lg sm:text-xl font-extrabold text-[#0F1B4C] leading-relaxed mb-4">
+                <h3 className="text-lg sm:text-xl font-extrabold text-[#1A1B4A] leading-relaxed mb-4">
                   {q.question}
                 </h3>
 
@@ -241,19 +280,19 @@ export const QuizPage: React.FC<QuizPageProps> = ({
                     const isCorrect = q.correctIndex === optIdx;
 
                     let styleClass =
-                      'bg-slate-50 hover:bg-[#AED6F1]/25 border-slate-200 text-[#0F1B4C]';
+                      'bg-[#DCE8FF]/30 hover:bg-[#DCE8FF]/65 border-[#DCE8FF] text-[#1A1B4A]';
 
                     if (submitted) {
                       if (isCorrect) {
                         styleClass =
-                          'bg-emerald-50 border-emerald-500 text-emerald-950 font-bold';
+                          'bg-[#1E2AD3] border-[#1E2AD3] text-white font-bold';
                       } else if (isSelected && !isCorrect) {
                         styleClass =
-                          'bg-red-50 border-red-400 text-red-950';
+                          'bg-[#8B3DFF]/15 border-[#8B3DFF] text-[#1A1B4A] font-bold';
                       }
                     } else if (isSelected) {
                       styleClass =
-                        'bg-[#1E2BD6] border-[#1E2BD6] text-white font-bold shadow-sm';
+                        'bg-[#1E2AD3] border-[#1E2AD3] text-white font-bold shadow-sm';
                     }
 
                     return (
@@ -268,10 +307,10 @@ export const QuizPage: React.FC<QuizPageProps> = ({
                       >
                         <span>{opt}</span>
                         {submitted && isCorrect && (
-                          <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                          <CheckCircle2 className="w-5 h-5 text-[#FFC400] shrink-0" />
                         )}
                         {submitted && isSelected && !isCorrect && (
-                          <XCircle className="w-5 h-5 text-red-600 shrink-0" />
+                          <XCircle className="w-5 h-5 text-[#8B3DFF] shrink-0" />
                         )}
                       </button>
                     );
@@ -279,8 +318,8 @@ export const QuizPage: React.FC<QuizPageProps> = ({
                 </div>
 
                 {submitted && q.explanation && (
-                  <p className="mt-4 pt-3 border-t border-slate-100 text-sm sm:text-base text-[#0F1B4C]/85 leading-relaxed">
-                    <strong className="text-[#1E2BD6]">التوضيح من الدرس: </strong>
+                  <p className="mt-4 pt-3 border-t border-[#DCE8FF] text-sm sm:text-base text-[#1A1B4A]/85 leading-relaxed">
+                    <strong className="text-[#1E2AD3]">التوضيح من الدرس: </strong>
                     {q.explanation}
                   </p>
                 )}
@@ -291,44 +330,58 @@ export const QuizPage: React.FC<QuizPageProps> = ({
           {!submitted && (
             <button
               type="button"
-              disabled={!allAnswered}
-              onClick={handleSubmitQuiz}
-              className="w-full min-h-[58px] rounded-2xl rafiqi-btn-primary font-extrabold text-lg shadow-md disabled:opacity-50 cursor-pointer"
+              disabled={!allAnswered || saving}
+              onClick={() => void handleSubmitQuiz()}
+              className={`w-full min-h-[58px] rounded-2xl rafiqi-btn-primary font-extrabold text-lg shadow-md disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2 ${classForState(
+                submitState
+              )}`}
             >
-              {allAnswered
-                ? 'تصحيح وحفظ النتيجة'
-                : `أجب على جميع الأسئلة (${Object.keys(answers).length}/${questions.length})`}
+              {submitState === 'loading' || saving ? (
+                <>
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                  <span>جارٍ...</span>
+                </>
+              ) : (
+                <span>
+                  {allAnswered
+                    ? 'تصحيح وحفظ النتيجة'
+                    : `أجب على جميع الأسئلة (${Object.keys(answers).length}/${questions.length})`}
+                </span>
+              )}
             </button>
           )}
         </div>
       )}
 
-      {/* Past Quiz Results */}
       <section className="rafiqi-card p-6">
-        <h2 className="text-xl font-extrabold text-[#0F1B4C] mb-4">
+        <h2 className="text-xl font-extrabold text-[#1A1B4A] mb-4">
           سجل نتائج اختباراتك السابقة
         </h2>
         {quizzes.length === 0 ? (
-          <p className="text-base text-[#0F1B4C]/65 py-4">
+          <p className="text-base text-[#1A1B4A]/65 py-4">
             لم تكمل أي اختبار بعد. اختر درساً بالأعلى واضغط «ابدأ الاختبار».
           </p>
         ) : (
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-[#DCE8FF]">
             {quizzes.map((item) => {
-              const relatedTitle =
-                item.lessonTitle ||
-                lessons.find((l) => l.id === item.lessonId)?.title ||
-                'اختبار درس';
+              const matchedLesson = item.lessonId
+                ? lessons.find((l) => l.id === item.lessonId)
+                : undefined;
+              const relatedTitle = matchedLesson
+                ? formatLessonDropdownLabel(matchedLesson, files)
+                : !isPlaceholderTitle(item.lessonTitle)
+                ? item.lessonTitle
+                : 'محتوى تدريبي';
               return (
                 <div
                   key={item.id}
                   className="py-3.5 flex items-center justify-between gap-4"
                 >
                   <div className="min-w-0">
-                    <p className="font-bold text-base text-[#0F1B4C] truncate">
+                    <p className="font-bold text-base text-[#1A1B4A] truncate">
                       {relatedTitle}
                     </p>
-                    <p className="text-sm text-[#0F1B4C]/65 tabular-nums">
+                    <p className="text-sm text-[#1A1B4A]/65 tabular-nums">
                       {new Date(item.createdAt).toLocaleDateString('ar-EG', {
                         year: 'numeric',
                         month: 'short',
@@ -336,7 +389,7 @@ export const QuizPage: React.FC<QuizPageProps> = ({
                       })}
                     </p>
                   </div>
-                  <div className="text-left shrink-0 font-extrabold text-lg text-[#1E2BD6] tabular-nums">
+                  <div className="text-left shrink-0 font-extrabold text-lg text-[#1E2AD3] tabular-nums">
                     {item.score} / {item.totalQuestions}
                   </div>
                 </div>

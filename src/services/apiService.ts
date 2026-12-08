@@ -4,7 +4,10 @@ import type {
   ChatMessage,
   ChallengeRoom,
   DeputyEntry,
+  FamilyInviteData,
   Flashcard,
+  HeroCharacterId,
+  HeroJourneyState,
   Lesson,
   LiveStudyEvalResult,
   LiveStudySegment,
@@ -13,6 +16,8 @@ import type {
   OralExamGradeResult,
   OralExamQuestion,
   OwnerDashboardData,
+  ParentEncouragement,
+  ParentPortalReport,
   PodcastData,
   QuickReviewData,
   QuizQuestion,
@@ -22,9 +27,12 @@ import type {
   StudentMemoryData,
   StudentNotification,
   StudentProfile,
+  StudyAlarmState,
   StudyPlanDay,
   StudyPlanRecord,
   SubscriptionRequest,
+  TeacherExamRecord,
+  WalkingStudyStep,
 } from '../types';
 
 let inMemoryStudentToken: string | null = null;
@@ -289,6 +297,7 @@ export async function apiFetchStudentLessons(): Promise<{
 
 export async function apiCreateLesson(input: {
   title: string;
+  subject: string;
   videoUrl: string;
   platform: string;
   author?: string;
@@ -299,8 +308,20 @@ export async function apiCreateLesson(input: {
   return authRequest('/api/student-data/lessons', 'POST', input);
 }
 
-export async function apiDeleteLesson(lessonId: string): Promise<void> {
-  await authRequest(`/api/student-data/lessons/${lessonId}`, 'DELETE');
+export async function apiUpdateLesson(
+  lessonId: string,
+  input: {
+    title: string;
+    subject: string;
+  }
+): Promise<{ lesson: Lesson; memory: StudentMemoryData }> {
+  return authRequest(`/api/student-data/lessons/${lessonId}`, 'PUT', input);
+}
+
+export async function apiDeleteLesson(
+  lessonId: string
+): Promise<{ ok: boolean; memory?: StudentMemoryData }> {
+  return authRequest(`/api/student-data/lessons/${lessonId}`, 'DELETE');
 }
 
 export async function apiSaveFile(input: {
@@ -684,4 +705,150 @@ export async function generateQuickReview(payload: {
 }): Promise<{ review: QuickReviewData; memory: StudentMemoryData }> {
   return postJson('/api/memory/quick-review', payload);
 }
+
+// --- 7. Hero Journey ("رحلة البطل") ---
+
+export async function fetchHeroState(): Promise<{ hero: HeroJourneyState }> {
+  return authRequest('/api/hero/state', 'GET');
+}
+
+export async function selectHeroCharacter(
+  character: HeroCharacterId
+): Promise<{ hero: HeroJourneyState }> {
+  return postJson('/api/hero/character', { character });
+}
+
+export async function generateHeroCityQuiz(
+  lessonId: string
+): Promise<{ lessonTitle: string; questions: QuizQuestion[] }> {
+  return postAiWithRetry('/api/hero/city-question', { lessonId }, 3);
+}
+
+export async function submitHeroCityAnswer(payload: {
+  lessonId: string;
+  correctCount: number;
+  totalQuestions: number;
+}): Promise<{ hero: HeroJourneyState; earnedGold: number; earnedPower: number }> {
+  return postJson('/api/hero/answer', payload);
+}
+
+export async function generateHeroBossQuiz(
+  subject: string
+): Promise<{ subject: string; questions: QuizQuestion[] }> {
+  return postAiWithRetry('/api/hero/boss-quiz', { subject }, 3);
+}
+
+export async function submitHeroBossQuiz(payload: {
+  subject: string;
+  correctCount: number;
+  totalQuestions: number;
+}): Promise<{
+  hero: HeroJourneyState;
+  won: boolean;
+  crownTitle?: string;
+  earnedGold: number;
+  earnedPower: number;
+}> {
+  return postJson('/api/hero/boss-submit', payload);
+}
+
+// --- 8. Study Alarm ("منبه رفيقي - يتصل فيني") ---
+
+export async function fetchStudyAlarmState(): Promise<{
+  alarm: StudyAlarmState;
+}> {
+  return authRequest('/api/study-alarm/state', 'GET');
+}
+
+export async function saveStudyAlarmConfig(payload: {
+  enabled: boolean;
+  timeHHMM: string;
+  lessonId: string | null;
+}): Promise<{ alarm: StudyAlarmState }> {
+  return authRequest('/api/study-alarm/config', 'PUT', payload);
+}
+
+export async function startStudyAlarmSession(payload: {
+  lessonId?: string | null;
+}): Promise<{ alarm: StudyAlarmState }> {
+  return postJson('/api/study-alarm/start-session', payload);
+}
+
+export async function logStudyAlarmMinutes(payload: {
+  minutes: number;
+  lessonId?: string | null;
+  lessonTitle?: string;
+}): Promise<{ alarm: StudyAlarmState }> {
+  return postJson('/api/study-alarm/log-minutes', payload);
+}
+
+// --- 9. Teacher Exam Mimic ("امتحان يحاكي أستاذك") ---
+
+export async function fetchTeacherExamHistory(): Promise<{
+  exams: TeacherExamRecord[];
+}> {
+  return authRequest('/api/teacher-exam/history', 'GET');
+}
+
+export async function analyzeTeacherExam(payload: {
+  subject?: string;
+  notes?: string;
+  examFiles: Array<{
+    fileName: string;
+    mimeType: string;
+    base64Data?: string;
+    textContent?: string;
+  }>;
+}): Promise<{ exam: TeacherExamRecord }> {
+  return postAiWithRetry('/api/teacher-exam/analyze', payload, 3);
+}
+
+// --- 10. Walking Study Mode ("ذاكر معي وأنا أمشي") ---
+
+export async function prepareWalkingStudy(payload: {
+  lesson: Lesson;
+  relatedFiles: StudentFile[];
+}): Promise<{ steps: WalkingStudyStep[] }> {
+  return postAiWithRetry('/api/walking-study/prepare', payload, 3);
+}
+
+export async function evaluateWalkingAnswer(payload: {
+  question: string;
+  expectedAnswer: string;
+  simpleVoiceExplanation: string;
+  studentSpokenAnswer: string;
+}): Promise<{ isCorrect: boolean; voiceReply: string }> {
+  return postAiWithRetry('/api/walking-study/evaluate', payload, 3);
+}
+
+// --- 11. Rafiqi Family & Parent Portal ("عائلة رفيقي") ---
+
+export async function fetchFamilyInvite(): Promise<{
+  invite: FamilyInviteData;
+}> {
+  return authRequest('/api/family/invite', 'GET');
+}
+
+export async function fetchPublicParentPortal(
+  code: string
+): Promise<{ report: ParentPortalReport }> {
+  return publicRequest(`/api/family/public/${encodeURIComponent(code)}`, 'GET');
+}
+
+export async function sendParentEncouragement(
+  code: string,
+  payload: {
+    parentName: string;
+    message: string;
+    audioBase64?: string | null;
+    mimeType?: string | null;
+  }
+): Promise<{ encouragement: ParentEncouragement }> {
+  return publicRequest(
+    `/api/family/public/${encodeURIComponent(code)}/encourage`,
+    'POST',
+    payload
+  );
+}
+
 
