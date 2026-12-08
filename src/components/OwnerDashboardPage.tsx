@@ -18,6 +18,9 @@ import {
   MessageCircle,
   Clock,
   Loader2,
+  Database,
+  Copy,
+  Check,
 } from 'lucide-react';
 import {
   fetchOwnerDashboard,
@@ -43,7 +46,68 @@ interface OwnerDashboardPageProps {
   onSignOut: () => void;
 }
 
-type AdminTab = 'students' | 'requests' | 'notifications' | 'settings';
+type AdminTab = 'students' | 'requests' | 'notifications' | 'settings' | 'sql';
+
+const SITE_DATABASE_SQL = `-- =====================================================
+-- قاعدة بيانات منصة رفيقي (Rafiqi) - SQL الكامل
+-- متوافق مع PostgreSQL / Supabase
+-- =====================================================
+
+-- تفعيل امتداد توليد المعرفات الفريدة UUID
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+-- 1. جدول المستخدمين (users)
+CREATE TABLE IF NOT EXISTS users (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  password TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'student' CHECK (role IN ('student', 'owner', 'deputy')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 2. جدول الرفيق (companions)
+CREATE TABLE IF NOT EXISTS companions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  companion_name TEXT NOT NULL DEFAULT 'رفيقي الشخصي',
+  personality TEXT NOT NULL DEFAULT 'ذكي، مشجع، ومنظم في الشرح الدراسي',
+  mood TEXT NOT NULL DEFAULT 'ودود ومتحمس'
+);
+
+-- 3. جدول المحادثات (conversations)
+CREATE TABLE IF NOT EXISTS conversations (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  companion_id UUID NOT NULL REFERENCES companions(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 4. جدول الرسائل (messages)
+CREATE TABLE IF NOT EXISTS messages (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  conversation_id UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  sender TEXT NOT NULL CHECK (sender IN ('user', 'companion')),
+  message TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 5. جدول جلسات المذاكرة (study_sessions)
+CREATE TABLE IF NOT EXISTS study_sessions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  subject TEXT NOT NULL,
+  duration INTEGER NOT NULL CHECK (duration > 0),
+  mode TEXT NOT NULL DEFAULT 'text' CHECK (mode IN ('text', 'voice', 'quiz', 'flashcards', 'plan'))
+);
+
+-- فهارس لتحسين سرعة الاستعلامات لكل طالب
+CREATE INDEX IF NOT EXISTS idx_companions_user_id ON companions(user_id);
+CREATE INDEX IF NOT EXISTS idx_conversations_user_id ON conversations(user_id);
+CREATE INDEX IF NOT EXISTS idx_conversations_companion_id ON conversations(companion_id);
+CREATE INDEX IF NOT EXISTS idx_messages_conversation_id ON messages(conversation_id);
+CREATE INDEX IF NOT EXISTS idx_study_sessions_user_id ON study_sessions(user_id);`;
 
 export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
   token,
@@ -55,6 +119,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
   const [data, setData] = useState<OwnerDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<AdminTab>('students');
+  const [sqlCopied, setSqlCopied] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -295,6 +360,28 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
     }
   };
 
+  const handleCopySql = async () => {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(SITE_DATABASE_SQL);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.value = SITE_DATABASE_SQL;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+      }
+      setSqlCopied(true);
+      showSuccess('تم نسخ كود SQL بالكامل بنجاح.');
+      window.setTimeout(() => setSqlCopied(false), 2500);
+    } catch {
+      showError('تعذر نسخ الكود تلقائياً، يمكنك تحديده ونسخه يدوياً.');
+    }
+  };
+
   if (loading && !data) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center gap-3 p-6">
@@ -515,18 +602,33 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
           </button>
 
           {data?.role === 'owner' && (
-            <button
-              type="button"
-              onClick={() => setActiveTab('settings')}
-              className={`min-h-[48px] px-4 rounded-xl font-extrabold text-sm sm:text-base flex items-center gap-2 cursor-pointer ${
-                activeTab === 'settings'
-                  ? 'bg-[#FFC107] text-[#0F1B4C]'
-                  : 'text-[#0F1B4C]/80 hover:bg-slate-100'
-              }`}
-            >
-              <UserCog className="w-4 h-4" />
-              <span>إعدادات المالك والنائب</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setActiveTab('settings')}
+                className={`min-h-[48px] px-4 rounded-xl font-extrabold text-sm sm:text-base flex items-center gap-2 cursor-pointer ${
+                  activeTab === 'settings'
+                    ? 'bg-[#FFC107] text-[#0F1B4C]'
+                    : 'text-[#0F1B4C]/80 hover:bg-slate-100'
+                }`}
+              >
+                <UserCog className="w-4 h-4" />
+                <span>إعدادات المالك والنائب</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('sql')}
+                className={`min-h-[48px] px-4 rounded-xl font-extrabold text-sm sm:text-base flex items-center gap-2 cursor-pointer ${
+                  activeTab === 'sql'
+                    ? 'bg-[#0F1B4C] text-white'
+                    : 'text-[#0F1B4C]/80 hover:bg-slate-100'
+                }`}
+              >
+                <Database className="w-4 h-4" />
+                <span>قاعدة بيانات الموقع - SQL</span>
+              </button>
+            </>
           )}
         </div>
 
@@ -1041,6 +1143,57 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
               </div>
             </section>
           </div>
+        )}
+
+        {/* Tab 5: Site Database SQL (Owner Only) */}
+        {activeTab === 'sql' && data?.role === 'owner' && (
+          <section className="rafiqi-card p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Database className="w-6 h-6 text-[#1E2BD6]" />
+                  <h2 className="text-xl sm:text-2xl font-extrabold text-[#0F1B4C]">
+                    قاعدة بيانات الموقع - SQL
+                  </h2>
+                </div>
+                <p className="text-sm sm:text-base text-[#0F1B4C]/75">
+                  هيكل الجداول الكامل للموقع (المستخدمين، الرفيق، المحادثات،
+                  الرسائل، وجلسات المذاكرة) — يظهر للمالك فقط.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCopySql}
+                className="min-h-[48px] px-5 rounded-xl rafiqi-btn-gold font-extrabold text-base flex items-center justify-center gap-2 shrink-0 shadow-sm cursor-pointer"
+              >
+                {sqlCopied ? (
+                  <>
+                    <Check className="w-5 h-5 text-emerald-700" />
+                    <span>تم النسخ!</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-5 h-5" />
+                    <span>نسخ الكود</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div
+              dir="ltr"
+              className="rounded-2xl bg-[#0F1B4C] text-slate-100 border border-[#1E2BD6]/40 shadow-inner overflow-hidden"
+            >
+              <div className="px-4 py-2.5 bg-[#0A1336] border-b border-white/10 flex items-center justify-between text-xs font-bold text-[#AED6F1]">
+                <span>rafiqi_schema.sql</span>
+                <span>PostgreSQL / Supabase</span>
+              </div>
+              <pre className="p-4 sm:p-5 text-xs sm:text-sm leading-relaxed overflow-x-auto font-mono select-all">
+                <code>{SITE_DATABASE_SQL}</code>
+              </pre>
+            </div>
+          </section>
         )}
       </main>
     </div>
