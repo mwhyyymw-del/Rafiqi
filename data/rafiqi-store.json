@@ -7,6 +7,17 @@
   "deputies": [],
   "students": [
     {
+      "id": "17396014-6801-4f0c-a428-007cb3188464",
+      "username": "test_student_check",
+      "email": "test_student_check_23503@gmail.com",
+      "age": 18,
+      "passwordHash": "207c4702dd7746f6618b41da37b50434:fba7b7cd17e14f073ff9ada976c12407b189c204b217f923a883fb7fef5962bf6f07863c300f68b7f6c5d355f135e8b19854a991c508efb9a8d84acd00860250",
+      "status": "trial",
+      "planName": "تجربة مجانية (7 أيام)",
+      "expiresAt": "2026-12-15T01:50:48.129Z",
+      "createdAt": "2026-12-08T01:50:48.129Z"
+    },
+    {
       "id": "13a7c505-4c77-4077-82a5-a0bb6c607381",
       "username": "student_1796613325860",
       "email": "student1796613325860@gmail.com",
@@ -129,6 +140,15 @@
       "age": 18,
       "email": "student1796613325860@gmail.com",
       "avatarUrl": "/src/assets/images/student_avatar_default_1796600283256.jpg"
+    },
+    "17396014-6801-4f0c-a428-007cb3188464": {
+      "id": "17396014-6801-4f0c-a428-007cb3188464",
+      "userId": "17396014-6801-4f0c-a428-007cb3188464",
+      "fullName": "test_student_check",
+      "username": "test_student_check",
+      "age": 18,
+      "email": "test_student_check_23503@gmail.com",
+      "avatarUrl": "/src/assets/images/student_avatar_default_1796600283256.jpg"
     }
   },
   "studentBots": {
@@ -167,6 +187,12 @@
       "userId": "13a7c505-4c77-4077-82a5-a0bb6c607381",
       "botName": "رفيقي الشخصي",
       "greeting": "أهلاً student_1796613325860! أنا رفيقي الخاص بك، أساعدك في فهم دروسك وملفاتك فقط."
+    },
+    "17396014-6801-4f0c-a428-007cb3188464": {
+      "id": "2b69d284-7777-4a5c-ad83-84971d1a5ecb",
+      "userId": "17396014-6801-4f0c-a428-007cb3188464",
+      "botName": "رفيقي الشخصي",
+      "greeting": "أهلاً test_student_check! أنا رفيقي الخاص بك، أساعدك في فهم دروسك وملفاتك فقط."
     }
   },
   "studentLessons": [

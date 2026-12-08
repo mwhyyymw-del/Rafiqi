@@ -42,24 +42,32 @@ function isUuid(val: unknown): val is string {
   );
 }
 
+type SupabaseFormattedError = Error & { code?: string; details?: string };
+
 function formatSupabaseError(
   table: string,
-  error: { code?: string; message?: string }
-): Error {
+  error: { code?: string; message?: string; details?: string }
+): SupabaseFormattedError {
   const code = error.code || 'unknown';
   const msg = error.message || 'خطأ غير معروف في قاعدة البيانات';
+  const details = error.details ? ` (${error.details})` : '';
+  let err: SupabaseFormattedError;
   if (
     code === '42501' ||
     msg.toLowerCase().includes('permission denied') ||
     msg.toLowerCase().includes('row-level security')
   ) {
-    return new Error(
+    err = new Error(
       `تم رفض الاتصال بجدول "${table}" في Supabase بسبب الصلاحيات أو RLS (رمز ${code}): ${msg}`
     );
+  } else {
+    err = new Error(
+      `فشل العملية في جدول "${table}" بقاعدة البيانات Supabase (رمز ${code}): ${msg}${details}`
+    );
   }
-  return new Error(
-    `فشل العملية في جدول "${table}" بقاعدة البيانات Supabase (رمز ${code}): ${msg}`
-  );
+  err.code = error.code;
+  err.details = error.details;
+  return err;
 }
 
 export function getServiceKeyFormat():
@@ -705,6 +713,154 @@ export async function removeDeputyFromSupabase(id: string): Promise<void> {
   }
 }
 
+async function findAuthUserByEmail(
+  client: SupabaseClient,
+  email: string
+): Promise<{ id: string } | null> {
+  const target = email.trim().toLowerCase();
+  if (!target) return null;
+  for (let page = 1; page <= 20; page++) {
+    const { data, error } = await client.auth.admin.listUsers({
+      page,
+      perPage: 1000,
+    });
+    if (error || !data?.users?.length) break;
+    const match = data.users.find(
+      (u) => (u.email || '').trim().toLowerCase() === target
+    );
+    if (match) return { id: match.id };
+    if (data.users.length < 1000) break;
+  }
+  return null;
+}
+
+async function ensureAuthUserId(
+  client: SupabaseClient,
+  student: StudentDirectoryRecord,
+  plainPassword?: string
+): Promise<{ verifiedId: string; authVerified: boolean; authError?: string }> {
+  // 1. Check if current student.id already exists in auth.users
+  try {
+    const { data: existingById } = await client.auth.admin.getUserById(
+      student.id
+    );
+    if (existingById?.user?.id) {
+      return { verifiedId: existingById.user.id, authVerified: true };
+    }
+  } catch {
+    // Proceed to create or lookup by email
+  }
+
+  if (!student.email) {
+    return { verifiedId: student.id, authVerified: false };
+  }
+
+  // 2. Create user in auth.users (instant confirmation, zero emails sent)
+  let createErrorMsg: string | undefined;
+  try {
+    const { data: created, error: authErr } =
+      await client.auth.admin.createUser({
+        id: student.id,
+        email: student.email,
+        password: plainPassword || `${crypto.randomUUID()}Aa1!`,
+        email_confirm: true,
+        user_metadata: {
+          username: student.username,
+          age: student.age,
+        },
+      });
+
+    if (created?.user?.id) {
+      const { data: confirmed } = await client.auth.admin.getUserById(
+        created.user.id
+      );
+      if (confirmed?.user?.id) {
+        return { verifiedId: confirmed.user.id, authVerified: true };
+      }
+      return { verifiedId: created.user.id, authVerified: true };
+    }
+
+    if (authErr) {
+      createErrorMsg = authErr.message;
+      const errLower = authErr.message.toLowerCase();
+      if (
+        errLower.includes('already') ||
+        errLower.includes('exists') ||
+        errLower.includes('registered') ||
+        errLower.includes('duplicate')
+      ) {
+        const existingByEmail = await findAuthUserByEmail(
+          client,
+          student.email
+        );
+        if (existingByEmail?.id) {
+          await client.auth.admin.updateUserById(existingByEmail.id, {
+            ...(plainPassword ? { password: plainPassword } : {}),
+            email_confirm: true,
+            user_metadata: {
+              username: student.username,
+              age: student.age,
+            },
+          });
+          return { verifiedId: existingByEmail.id, authVerified: true };
+        }
+      }
+    }
+  } catch (err) {
+    createErrorMsg = err instanceof Error ? err.message : String(err);
+  }
+
+  return {
+    verifiedId: student.id,
+    authVerified: false,
+    authError: createErrorMsg,
+  };
+}
+
+async function ensurePublicUsersRowIfPresent(
+  client: SupabaseClient,
+  student: StudentDirectoryRecord,
+  profile?: StoredStudentProfile,
+  bot?: StoredBot
+): Promise<boolean> {
+  try {
+    const { data: existingByEmail, error: lookupErr } = await client
+      .from('users')
+      .select('id')
+      .eq('email', student.email)
+      .limit(1);
+
+    if (lookupErr) {
+      return false;
+    }
+
+    if (existingByEmail && existingByEmail.length > 0 && existingByEmail[0]?.id) {
+      const existingId = String(existingByEmail[0].id);
+      student.id = existingId;
+      if (profile) {
+        profile.id = existingId;
+        profile.userId = existingId;
+      }
+      if (bot) {
+        bot.userId = existingId;
+      }
+      return true;
+    }
+
+    await adaptiveUpsert(client, 'users', {
+      id: student.id,
+      name: student.username,
+      email: student.email,
+      password: student.passwordHash || '',
+      role: 'student',
+      created_at: student.createdAt,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function syncStudentAndBot(
   student: StudentDirectoryRecord,
   profile?: StoredStudentProfile,
@@ -719,32 +875,24 @@ export async function syncStudentAndBot(
     return;
   }
 
-  // Ensure auth.users record exists if profiles has FK to auth.users, with email_confirm: true (no email sent)
-  if (plainPassword && student.email) {
-    try {
-      const { error: authErr } = await client.auth.admin.createUser({
-        id: student.id,
-        email: student.email,
-        password: plainPassword,
-        email_confirm: true,
-        user_metadata: {
-          username: student.username,
-          age: student.age,
-        },
-      });
-      if (
-        authErr &&
-        !authErr.message?.toLowerCase().includes('already') &&
-        !authErr.message?.toLowerCase().includes('exists')
-      ) {
-        console.warn('Supabase auth.admin.createUser notice:', authErr.message);
-      }
-    } catch (err) {
-      console.warn('Supabase auth.admin.createUser exception:', err);
+  // Ensure auth.users record exists and verify its actual id BEFORE creating/updating profiles
+  const { verifiedId, authVerified, authError } = await ensureAuthUserId(
+    client,
+    student,
+    plainPassword
+  );
+  if (verifiedId && verifiedId !== student.id) {
+    student.id = verifiedId;
+    if (profile) {
+      profile.id = verifiedId;
+      profile.userId = verifiedId;
+    }
+    if (bot) {
+      bot.userId = verifiedId;
     }
   }
 
-  await adaptiveUpsert(client, 'profiles', {
+  const profilePayload: RawRow = {
     id: student.id,
     user_id: student.id,
     username: student.username,
@@ -757,7 +905,49 @@ export async function syncStudentAndBot(
     plan_name: student.planName,
     expires_at: student.expiresAt,
     created_at: student.createdAt,
-  });
+  };
+
+  try {
+    await adaptiveUpsert(client, 'profiles', profilePayload);
+  } catch (err) {
+    const supaErr = err as SupabaseFormattedError;
+    const isFkError =
+      supaErr.code === '23503' ||
+      supaErr.message.includes('23503') ||
+      supaErr.message.includes('profiles_id_fkey');
+
+    if (!isFkError) {
+      throw err;
+    }
+
+    // If profiles_id_fkey points to public.users instead of auth.users, ensure user row exists first
+    const detailsLower = (supaErr.details || supaErr.message).toLowerCase();
+    if (detailsLower.includes('users')) {
+      const publicUserCreated = await ensurePublicUsersRowIfPresent(
+        client,
+        student,
+        profile,
+        bot
+      );
+      if (publicUserCreated) {
+        profilePayload.id = student.id;
+        profilePayload.user_id = student.id;
+        await adaptiveUpsert(client, 'profiles', profilePayload);
+      } else if (!authVerified && authError) {
+        throw new Error(
+          `تعذر إنشاء سجل المصادقة قبل حفظ الملف الشخصي (23503 profiles_id_fkey): ${authError}`
+        );
+      } else {
+        throw new Error(
+          `جدول profiles يحتوي على قيد Foreign Key (profiles_id_fkey) يشير إلى جدول غير متاح أو فارغ. قم بإزالة القيد في Supabase SQL: ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS profiles_id_fkey;`
+        );
+      }
+    } else {
+      throw new Error(
+        `جدول profiles يحتوي على قيد Foreign Key (profiles_id_fkey) يشير إلى جدول غير موجود. قم بإزالة القيد في Supabase SQL: ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS profiles_id_fkey;`
+      );
+    }
+  }
 
   if (bot) {
     const { data: existingBot, error: botLookupErr } = await client

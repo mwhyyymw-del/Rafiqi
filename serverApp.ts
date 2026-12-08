@@ -642,8 +642,8 @@ export function createExpressApiApp(): Express {
       );
 
       store.students.unshift(newStudent);
-      store.studentProfiles[studentId] = profile;
-      store.studentBots[studentId] = bot;
+      store.studentProfiles[newStudent.id] = profile;
+      store.studentBots[newStudent.id] = bot;
       saveStore(store);
 
       const token = signStudentToken({
@@ -1435,8 +1435,8 @@ export function createExpressApiApp(): Express {
       );
 
       store.students.unshift(student);
-      store.studentProfiles[studentId] = profile;
-      store.studentBots[studentId] = bot;
+      store.studentProfiles[student.id] = profile;
+      store.studentBots[student.id] = bot;
       saveStore(store);
 
       res.json({
