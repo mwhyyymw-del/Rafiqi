@@ -598,6 +598,23 @@ function extractYouTubeId(rawUrl: string): string | null {
   }
 }
 
+const AI_BUSY_MESSAGE =
+  'الرفيق مشغول الآن من كثرة الطلب، انتظر دقيقة وحاول مرة ثانية';
+
+function isGeminiBusyError(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return (
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('429') ||
+    msg.includes('503') ||
+    lower.includes('overloaded') ||
+    lower.includes('high demand') ||
+    lower.includes('quota') ||
+    lower.includes('try again later')
+  );
+}
+
 function formatGeminiError(err: unknown): { status: number; message: string } {
   const msg = err instanceof Error ? err.message : String(err);
   if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
@@ -607,16 +624,10 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
         'مفتاح الذكاء الاصطناعي غير صالح أو غير مضبوط. يرجى التحقق من متغيرات البيئة.',
     };
   }
-  if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
-    return {
-      status: 429,
-      message: 'تم تجاوز حد الطلبات مؤقتاً، يرجى المحاولة بعد قليل.',
-    };
-  }
-  if (msg.includes('UNAVAILABLE') || msg.includes('503')) {
+  if (isGeminiBusyError(msg)) {
     return {
       status: 503,
-      message: 'خادم الذكاء الاصطناعي مزدحم حالياً، يرجى المحاولة بعد لحظات.',
+      message: AI_BUSY_MESSAGE,
     };
   }
   return {
@@ -648,17 +659,14 @@ async function generateWithRetry(
         continue;
       }
       const isTransient =
-        msg.includes('429') ||
+        isGeminiBusyError(msg) ||
         msg.includes('500') ||
-        msg.includes('503') ||
         msg.includes('INTERNAL') ||
-        msg.includes('UNAVAILABLE') ||
-        msg.includes('RESOURCE_EXHAUSTED') ||
         msg.includes('fetch');
       if (!isTransient || attempt === 2) {
         throw err;
       }
-      await new Promise((r) => setTimeout(r, 400 * Math.pow(2, attempt)));
+      await new Promise((r) => setTimeout(r, 700 * Math.pow(2, attempt)));
     }
   }
   throw lastErr;
@@ -730,6 +738,7 @@ export function createExpressApiApp(): Express {
       const forceFresh =
         req.path === '/site-settings' ||
         req.path === '/student-data/bootstrap' ||
+        req.path === '/student-data/lessons' ||
         req.path.startsWith('/students/') ||
         req.path.startsWith('/owner/') ||
         req.method === 'PUT' ||
@@ -1179,6 +1188,23 @@ export function createExpressApiApp(): Express {
       saveStore(store);
       res.json({ profile });
     })
+  );
+
+  app.get(
+    '/api/student-data/lessons',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const store = loadStore();
+      const userId = req.userId!;
+      const lessons = store.studentLessons
+        .filter((l) => l.userId === userId)
+        .sort(
+          (a, b) =>
+            new Date(b.publishedAt || b.createdAt).getTime() -
+            new Date(a.publishedAt || a.createdAt).getTime()
+        );
+      res.json({ lessons });
+    }
   );
 
   app.post(
@@ -3100,121 +3126,127 @@ ${filesContext}
 
 المطلوب مصفوفة turns من 6 إلى 8 فقرات حوارية متبادلة (المعلم يسأل ثم الطالب يجيب). اجعل كل جملة واضحة وطبيعية للقراءة الصوتية دون رموز تنسيق.`;
 
-      const scriptRes = await generateWithRetry({
-        model: 'gemini-4-hydrogen',
-        contents: scriptPrompt,
-        config: {
-          responseMimeType: 'application/json',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              turns: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    speaker: { type: Type.STRING },
-                    text: { type: Type.STRING },
+      try {
+        const scriptRes = await generateWithRetry({
+          model: 'gemini-4-hydrogen',
+          contents: scriptPrompt,
+          config: {
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING },
+                turns: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      speaker: { type: Type.STRING },
+                      text: { type: Type.STRING },
+                    },
+                    required: ['speaker', 'text'],
                   },
-                  required: ['speaker', 'text'],
                 },
               },
+              required: ['title', 'turns'],
             },
-            required: ['title', 'turns'],
           },
-        },
-      });
+        });
 
-      const parsedScript = parseJsonClean<{
-        title?: string;
-        turns?: Array<{ speaker: string; text: string }>;
-      }>(scriptRes.text, {});
+        const parsedScript = parseJsonClean<{
+          title?: string;
+          turns?: Array<{ speaker: string; text: string }>;
+        }>(scriptRes.text, {});
 
-      const turns = (parsedScript.turns || []).slice(0, 10).map((t) => ({
-        speaker: (t.speaker.includes('طالب') ? 'الطالب' : 'المعلم') as
-          | 'المعلم'
-          | 'الطالب',
-        text: t.text.replace(/[*#_`~]/g, '').trim(),
-      }));
+        const turns = (parsedScript.turns || []).slice(0, 10).map((t) => ({
+          speaker: (t.speaker.includes('طالب') ? 'الطالب' : 'المعلم') as
+            | 'المعلم'
+            | 'الطالب',
+          text: t.text.replace(/[*#_`~]/g, '').trim(),
+        }));
 
-      const totalWords = turns.reduce(
-        (acc, t) => acc + t.text.split(/\s+/).length,
-        0
-      );
-      const estimatedDurationSec = Math.max(25, Math.round(totalWords * 0.55));
+        const totalWords = turns.reduce(
+          (acc, t) => acc + t.text.split(/\s+/).length,
+          0
+        );
+        const estimatedDurationSec = Math.max(25, Math.round(totalWords * 0.55));
 
-      let audioBase64: string | null = null;
-      let mimeType: string | null = null;
+        let audioBase64: string | null = null;
+        let mimeType: string | null = null;
 
-      // Generate dual-speaker WAV podcast audio via Gemini 3.8 Flash TTS so background / lock-screen playback works natively
-      if (turns.length >= 2) {
-        try {
-          const parts = turns.slice(0, 8).map((t) => {
-            const sp = t.speaker === 'المعلم' ? 'Teacher' : 'Student';
-            return {
-              text: `${sp}: ${t.text.slice(0, 260)}`,
-              speechMetadata: {
-                speaker: sp,
-                style:
-                  sp === 'Teacher'
-                    ? 'Warm, clear Arabic educator podcast host'
-                    : 'Curious, articulate Arabic student co-host',
-              },
-            };
-          });
+        // Generate dual-speaker WAV podcast audio via Gemini 3.8 Flash TTS so background / lock-screen playback works natively
+        if (turns.length >= 2) {
+          try {
+            const parts = turns.slice(0, 8).map((t) => {
+              const sp = t.speaker === 'المعلم' ? 'Teacher' : 'Student';
+              return {
+                text: `${sp}: ${t.text.slice(0, 260)}`,
+                speechMetadata: {
+                  speaker: sp,
+                  style:
+                    sp === 'Teacher'
+                      ? 'Warm, clear Arabic educator podcast host'
+                      : 'Curious, articulate Arabic student co-host',
+                },
+              };
+            });
 
-          const ttsRes = await generateWithRetry(
-            {
-              model: 'gemini-3.8-flash-tts',
-              contents: [{ role: 'user', parts }],
-              config: {
-                responseModalities: ['AUDIO'],
-                speechConfig: {
-                  multiSpeakerVoiceConfig: {
-                    speakerVoiceConfigs: [
-                      {
-                        speaker: 'Teacher',
-                        voiceConfig: {
-                          prebuiltVoiceConfig: { voiceName: 'Puck' },
+            const ttsRes = await generateWithRetry(
+              {
+                model: 'gemini-3.8-flash-tts',
+                contents: [{ role: 'user', parts }],
+                config: {
+                  responseModalities: ['AUDIO'],
+                  speechConfig: {
+                    multiSpeakerVoiceConfig: {
+                      speakerVoiceConfigs: [
+                        {
+                          speaker: 'Teacher',
+                          voiceConfig: {
+                            prebuiltVoiceConfig: { voiceName: 'Puck' },
+                          },
                         },
-                      },
-                      {
-                        speaker: 'Student',
-                        voiceConfig: {
-                          prebuiltVoiceConfig: { voiceName: 'Kore' },
+                        {
+                          speaker: 'Student',
+                          voiceConfig: {
+                            prebuiltVoiceConfig: { voiceName: 'Kore' },
+                          },
                         },
-                      },
-                    ],
+                      ],
+                    },
                   },
                 },
               },
-            },
-            true
-          );
+              true
+            );
 
-          const rawAudio =
-            ttsRes.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-          if (rawAudio) {
-            audioBase64 = rawAudio;
-            mimeType = 'audio/wav';
+            const rawAudio =
+              ttsRes.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+            if (rawAudio) {
+              audioBase64 = rawAudio;
+              mimeType = 'audio/wav';
+            }
+          } catch (ttsErr) {
+            console.warn(
+              'Podcast multi-speaker TTS fallback to dialogue player:',
+              ttsErr instanceof Error ? ttsErr.message : ttsErr
+            );
           }
-        } catch (ttsErr) {
-          console.warn(
-            'Podcast multi-speaker TTS fallback to dialogue player:',
-            ttsErr instanceof Error ? ttsErr.message : ttsErr
-          );
         }
-      }
 
-      res.json({
-        title: parsedScript.title || `بودكاست: ${lesson.title || 'درسك'}`,
-        turns,
-        audioBase64,
-        mimeType,
-        estimatedDurationSec,
-      });
+        res.json({
+          title: parsedScript.title || `بودكاست: ${lesson.title || 'درسك'}`,
+          turns,
+          audioBase64,
+          mimeType,
+          estimatedDurationSec,
+        });
+      } catch (err) {
+        console.error('Podcast generation error:', err);
+        const formatted = formatGeminiError(err);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
     })
   );
 
@@ -3450,63 +3482,69 @@ ${filesContext}
     - "title": عنوان الفرع الصغير
     - "explanation": شرح مفيد للفرع الصغير ومثال سريع عند الضغط عليه`;
 
-      const response = await generateWithRetry({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              centerTitle: { type: Type.STRING },
-              centerSummary: { type: Type.STRING },
-              branches: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    id: { type: Type.STRING },
-                    title: { type: Type.STRING },
-                    explanation: { type: Type.STRING },
-                    children: {
-                      type: Type.ARRAY,
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          id: { type: Type.STRING },
-                          title: { type: Type.STRING },
-                          explanation: { type: Type.STRING },
+      try {
+        const response = await generateWithRetry({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                centerTitle: { type: Type.STRING },
+                centerSummary: { type: Type.STRING },
+                branches: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      id: { type: Type.STRING },
+                      title: { type: Type.STRING },
+                      explanation: { type: Type.STRING },
+                      children: {
+                        type: Type.ARRAY,
+                        items: {
+                          type: Type.OBJECT,
+                          properties: {
+                            id: { type: Type.STRING },
+                            title: { type: Type.STRING },
+                            explanation: { type: Type.STRING },
+                          },
+                          required: ['id', 'title', 'explanation'],
                         },
-                        required: ['id', 'title', 'explanation'],
                       },
                     },
+                    required: ['id', 'title', 'explanation', 'children'],
                   },
-                  required: ['id', 'title', 'explanation', 'children'],
                 },
               },
+              required: ['centerTitle', 'centerSummary', 'branches'],
             },
-            required: ['centerTitle', 'centerSummary', 'branches'],
           },
-        },
-      });
+        });
 
-      const parsed = parseJsonClean<{
-        centerTitle?: string;
-        centerSummary?: string;
-        branches?: Array<{
-          id: string;
-          title: string;
-          explanation: string;
-          children: Array<{ id: string; title: string; explanation: string }>;
-        }>;
-      }>(response.text, {});
+        const parsed = parseJsonClean<{
+          centerTitle?: string;
+          centerSummary?: string;
+          branches?: Array<{
+            id: string;
+            title: string;
+            explanation: string;
+            children: Array<{ id: string; title: string; explanation: string }>;
+          }>;
+        }>(response.text, {});
 
-      res.json({
-        centerTitle: parsed.centerTitle || lesson.title || 'خريطة الدرس',
-        centerSummary: parsed.centerSummary || lesson.summary || '',
-        branches: parsed.branches || [],
-      });
+        res.json({
+          centerTitle: parsed.centerTitle || lesson.title || 'خريطة الدرس',
+          centerSummary: parsed.centerSummary || lesson.summary || '',
+          branches: parsed.branches || [],
+        });
+      } catch (err) {
+        console.error('Mind map generation error:', err);
+        const formatted = formatGeminiError(err);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
     })
   );
 
@@ -3938,13 +3976,22 @@ ${content}
       res: Response,
       _next: NextFunction
     ) => {
-      const message =
+      const rawMessage =
         err instanceof Error
           ? err.message
           : 'حدث خطأ غير متوقع في الخادم أو قاعدة البيانات.';
-      console.error('API route error:', message);
+      console.error('API route error:', rawMessage);
       if (!res.headersSent) {
-        res.status(503).json({ error: message });
+        if (
+          isGeminiBusyError(rawMessage) ||
+          rawMessage.trim().startsWith('{') ||
+          rawMessage.includes('API_KEY_INVALID')
+        ) {
+          const formatted = formatGeminiError(err);
+          res.status(formatted.status).json({ error: formatted.message });
+          return;
+        }
+        res.status(503).json({ error: rawMessage });
       }
     }
   );

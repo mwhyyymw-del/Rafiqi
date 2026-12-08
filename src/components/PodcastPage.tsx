@@ -10,7 +10,11 @@ import {
   AlertCircle,
   RotateCcw,
 } from 'lucide-react';
-import { generateLessonPodcast } from '../services/apiService';
+import {
+  AI_BUSY_MESSAGE,
+  apiFetchStudentLessons,
+  generateLessonPodcast,
+} from '../services/apiService';
 import type { Lesson, PodcastData, StudentFile } from '../types';
 
 interface PodcastPageProps {
@@ -19,7 +23,9 @@ interface PodcastPageProps {
   selectedLessonId: string | null;
   autoGenerate?: boolean;
   onAutoGenerateConsumed?: () => void;
+  onLessonsLoaded?: (lessons: Lesson[]) => void;
   onSelectLesson: (lessonId: string) => void;
+  onGoToLessons?: () => void;
   onOpenAddLesson: () => void;
 }
 
@@ -46,11 +52,51 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
   selectedLessonId,
   autoGenerate = false,
   onAutoGenerateConsumed,
+  onLessonsLoaded,
   onSelectLesson,
+  onGoToLessons,
   onOpenAddLesson,
 }) => {
+  const [dbLessons, setDbLessons] = useState<Lesson[]>(lessons);
+  const [loadingLessons, setLoadingLessons] = useState(true);
+  const [chosenLessonId, setChosenLessonId] = useState<string>(() =>
+    autoGenerate && selectedLessonId ? selectedLessonId : ''
+  );
+
+  useEffect(() => {
+    setDbLessons(lessons);
+  }, [lessons]);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingLessons(true);
+    apiFetchStudentLessons()
+      .then((res) => {
+        if (!active) return;
+        const list = Array.isArray(res.lessons) ? res.lessons : [];
+        setDbLessons(list);
+        onLessonsLoaded?.(list);
+      })
+      .catch(() => {
+        // Fallback cleanly to current prop lessons if refresh fails
+      })
+      .finally(() => {
+        if (active) setLoadingLessons(false);
+      });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (autoGenerate && selectedLessonId) {
+      setChosenLessonId(selectedLessonId);
+    }
+  }, [autoGenerate, selectedLessonId]);
+
   const activeLesson =
-    lessons.find((l) => l.id === selectedLessonId) || lessons[0] || null;
+    dbLessons.find((l) => l.id === chosenLessonId) || null;
   const relatedFiles = files.filter((f) =>
     activeLesson ? f.lessonId === activeLesson.id || !f.lessonId : false
   );
@@ -80,6 +126,24 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
       isPlayingFallbackRef.current = false;
     };
   }, [audioUrl]);
+
+  const formatFriendlyError = (err: unknown): string => {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    const lower = msg.toLowerCase();
+    if (
+      !msg ||
+      msg.trim().startsWith('{') ||
+      msg.includes('503') ||
+      msg.includes('429') ||
+      msg.includes('UNAVAILABLE') ||
+      msg.includes('RESOURCE_EXHAUSTED') ||
+      lower.includes('overloaded') ||
+      msg.includes('مشغول')
+    ) {
+      return AI_BUSY_MESSAGE;
+    }
+    return msg;
+  };
 
   const handleGenerate = async () => {
     if (!activeLesson || loading) return;
@@ -113,21 +177,19 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
       setPodcast(data);
       setDuration(data.estimatedDurationSec || 60);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'تعذر تحويل الدرس لبودكاست حالياً.'
-      );
+      setErrorMsg(formatFriendlyError(err));
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (autoGenerate && activeLesson && !loading) {
+    if (autoGenerate && activeLesson && !loading && !loadingLessons) {
       onAutoGenerateConsumed?.();
       void handleGenerate();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoGenerate, activeLesson?.id]);
+  }, [autoGenerate, activeLesson?.id, loadingLessons]);
 
   // Configure Media Session API for background / lock-screen controls
   useEffect(() => {
@@ -278,19 +340,25 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
           </div>
         </div>
 
-        {lessons.length > 0 && (
+        {dbLessons.length > 0 && (
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0">
             <select
-              value={activeLesson?.id || ''}
+              value={chosenLessonId}
               onChange={(e) => {
-                onSelectLesson(e.target.value);
+                const nextId = e.target.value;
+                setChosenLessonId(nextId);
+                if (nextId) {
+                  onSelectLesson(nextId);
+                }
                 setPodcast(null);
+                setErrorMsg('');
                 setIsPlaying(false);
               }}
               aria-label="اختر الدرس للبودكاست"
               className="min-h-[48px] px-4 rounded-xl border border-[#0F1B4C]/15 bg-[#E6F2FA]/60 font-bold text-[#0F1B4C] focus:outline-none focus:border-[#7C3AED]"
             >
-              {lessons.map((l) => (
+              <option value="">-- اختر درساً من دروسك --</option>
+              {dbLessons.map((l) => (
                 <option key={l.id} value={l.id}>
                   {l.title}
                 </option>
@@ -299,8 +367,8 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
             <button
               type="button"
               onClick={handleGenerate}
-              disabled={loading || !activeLesson}
-              className="min-h-[48px] px-5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              disabled={loading || loadingLessons || !activeLesson}
+              className="min-h-[48px] px-5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {loading ? (
                 <Loader2 className="w-5 h-5 animate-spin" />
@@ -314,24 +382,47 @@ export const PodcastPage: React.FC<PodcastPageProps> = ({
       </section>
 
       {errorMsg && (
-        <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-800 font-bold text-sm flex items-center gap-2.5">
-          <AlertCircle className="w-5 h-5 shrink-0 text-red-600" />
-          <span>{errorMsg}</span>
+        <div className="p-4 sm:p-5 rounded-2xl bg-red-50 border border-red-200 text-red-900 font-bold text-sm sm:text-base flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <AlertCircle className="w-5 h-5 shrink-0 text-red-600" />
+            <span>{errorMsg}</span>
+          </div>
+          {activeLesson && (
+            <button
+              type="button"
+              onClick={handleGenerate}
+              disabled={loading}
+              className="min-h-[44px] px-5 rounded-xl bg-[#0F1B4C] hover:bg-[#1E2BD6] text-white font-extrabold text-sm flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>حاول مرة ثانية</span>
+            </button>
+          )}
         </div>
       )}
 
-      {lessons.length === 0 ? (
+      {loadingLessons && dbLessons.length === 0 ? (
+        <section className="rafiqi-card p-12 text-center space-y-3">
+          <Loader2 className="w-10 h-10 text-[#7C3AED] animate-spin mx-auto" />
+          <p className="text-lg font-extrabold text-[#0F1B4C]">
+            جاري جلب دروسك المحفوظة...
+          </p>
+        </section>
+      ) : dbLessons.length === 0 ? (
         <section className="rafiqi-card p-10 text-center space-y-4">
           <BookOpen className="w-12 h-12 text-[#7C3AED] mx-auto" />
           <h2 className="text-xl font-extrabold text-[#0F1B4C]">
-            أضف درساً أولاً لتحويله لبودكاست
+            ارفع درس أولاً من صفحة دروسي
           </h2>
+          <p className="text-base text-[#0F1B4C]/70 max-w-md mx-auto">
+            لا توجد دروس محفوظة في حسابك حالياً. ارفع درساً أولاً لتتمكن من تحويله لبودكاست صوتي.
+          </p>
           <button
             type="button"
-            onClick={onOpenAddLesson}
+            onClick={() => (onGoToLessons ? onGoToLessons() : onOpenAddLesson())}
             className="min-h-[48px] px-6 rounded-2xl rafiqi-btn-gold font-extrabold cursor-pointer"
           >
-            + أضف درس جديد
+            الذهاب إلى صفحة رفع الدروس
           </button>
         </section>
       ) : loading ? (

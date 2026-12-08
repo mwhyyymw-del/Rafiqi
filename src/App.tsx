@@ -523,7 +523,9 @@ export default function App() {
             selectedLessonId={selectedLessonId}
             autoGenerate={podcastAutoGen}
             onAutoGenerateConsumed={() => setPodcastAutoGen(false)}
+            onLessonsLoaded={setLessons}
             onSelectLesson={setSelectedLessonId}
+            onGoToLessons={() => handleNavigate('lessons')}
             onOpenAddLesson={() => setShowAddLesson(true)}
           />
         )}
@@ -546,7 +548,9 @@ export default function App() {
             selectedLessonId={selectedLessonId}
             autoGenerate={mindMapAutoGen}
             onAutoGenerateConsumed={() => setMindMapAutoGen(false)}
+            onLessonsLoaded={setLessons}
             onSelectLesson={setSelectedLessonId}
+            onGoToLessons={() => handleNavigate('lessons')}
             onOpenAddLesson={() => setShowAddLesson(true)}
           />
         )}

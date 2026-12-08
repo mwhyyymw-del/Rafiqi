@@ -61,21 +61,64 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
   };
 }
 
+export const AI_BUSY_MESSAGE =
+  'الرفيق مشغول الآن من كثرة الطلب، انتظر دقيقة وحاول مرة ثانية';
+
+function isBusyOrRawError(status: number, rawText: string, errStr?: string): boolean {
+  const combined = `${errStr || ''} ${rawText || ''}`.trim();
+  const lower = combined.toLowerCase();
+  if (status === 429 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
+  return (
+    combined.includes('503') ||
+    combined.includes('429') ||
+    combined.includes('UNAVAILABLE') ||
+    combined.includes('RESOURCE_EXHAUSTED') ||
+    lower.includes('overloaded') ||
+    lower.includes('high demand') ||
+    combined.includes('مشغول') ||
+    (errStr ? errStr.trim().startsWith('{') : false)
+  );
+}
+
+export class FriendlyApiError extends Error {
+  status: number;
+  isRetryable: boolean;
+
+  constructor(message: string, status: number, isRetryable: boolean) {
+    super(message);
+    this.status = status;
+    this.isRetryable = isRetryable;
+  }
+}
+
 async function parseApiJson<T>(res: Response, fallbackError: string): Promise<T> {
   const text = await res.text();
-  let parsed: (T & { error?: string }) | null = null;
+  let parsed: (T & { error?: unknown }) | null = null;
   if (text) {
     try {
-      parsed = JSON.parse(text) as T & { error?: string };
+      parsed = JSON.parse(text) as T & { error?: unknown };
     } catch {
       parsed = null;
     }
   }
   if (!res.ok) {
-    throw new Error(parsed?.error || fallbackError);
+    const rawErr =
+      typeof parsed?.error === 'string'
+        ? parsed.error
+        : parsed?.error !== undefined
+        ? JSON.stringify(parsed.error)
+        : '';
+    if (isBusyOrRawError(res.status, text, rawErr)) {
+      throw new FriendlyApiError(AI_BUSY_MESSAGE, res.status, true);
+    }
+    const cleanMsg =
+      rawErr && !rawErr.trim().startsWith('{') ? rawErr : fallbackError;
+    throw new FriendlyApiError(cleanMsg, res.status, res.status >= 500);
   }
   if (!parsed) {
-    throw new Error(fallbackError);
+    throw new FriendlyApiError(fallbackError, 500, false);
   }
   return parsed;
 }
@@ -96,6 +139,40 @@ async function authRequest<T>(
 
 async function postJson<T>(url: string, body: unknown): Promise<T> {
   return authRequest<T>(url, 'POST', body);
+}
+
+async function postAiWithRetry<T>(
+  url: string,
+  body: unknown,
+  maxAttempts = 3
+): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await authRequest<T>(url, 'POST', body);
+    } catch (err) {
+      lastErr = err;
+      const retryable =
+        err instanceof FriendlyApiError
+          ? err.isRetryable
+          : err instanceof Error && isBusyOrRawError(0, err.message, err.message);
+      if (!retryable || attempt === maxAttempts) {
+        if (
+          err instanceof Error &&
+          isBusyOrRawError(
+            err instanceof FriendlyApiError ? err.status : 0,
+            err.message,
+            err.message
+          )
+        ) {
+          throw new Error(AI_BUSY_MESSAGE);
+        }
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(AI_BUSY_MESSAGE);
 }
 
 async function publicRequest<T>(
@@ -202,6 +279,12 @@ export async function apiUpdateProfile(updates: {
   avatarUrl?: string;
 }): Promise<{ profile: StudentProfile }> {
   return authRequest('/api/student-data/profile', 'PUT', updates);
+}
+
+export async function apiFetchStudentLessons(): Promise<{
+  lessons: Lesson[];
+}> {
+  return authRequest('/api/student-data/lessons', 'GET');
 }
 
 export async function apiCreateLesson(input: {
@@ -510,7 +593,7 @@ export async function generateLessonPodcast(payload: {
   lesson: Lesson;
   relatedFiles: StudentFile[];
 }): Promise<PodcastData> {
-  return postJson('/api/podcast/generate', payload);
+  return postAiWithRetry('/api/podcast/generate', payload, 3);
 }
 
 // --- 3. Oral Voice Exam ("امتحان شفوي بالصوت") ---
@@ -519,7 +602,7 @@ export async function generateOralExamQuestions(payload: {
   lesson: Lesson;
   relatedFiles: StudentFile[];
 }): Promise<{ questions: OralExamQuestion[] }> {
-  return postJson('/api/oral-exam/questions', payload);
+  return postAiWithRetry('/api/oral-exam/questions', payload, 3);
 }
 
 export async function gradeOralExamAnswer(payload: {
@@ -528,7 +611,7 @@ export async function gradeOralExamAnswer(payload: {
   keyPoints: string[];
   studentSpokenAnswer: string;
 }): Promise<OralExamGradeResult> {
-  return postJson('/api/oral-exam/grade', payload);
+  return postAiWithRetry('/api/oral-exam/grade', payload, 3);
 }
 
 export async function completeOralExam(payload: {
@@ -545,7 +628,7 @@ export async function generateLessonMindMap(payload: {
   lesson: Lesson;
   relatedFiles: StudentFile[];
 }): Promise<MindMapData> {
-  return postJson('/api/mind-map/generate', payload);
+  return postAiWithRetry('/api/mind-map/generate', payload, 3);
 }
 
 // --- 5. Friends Challenge ("تحدي الأصدقاء") ---
