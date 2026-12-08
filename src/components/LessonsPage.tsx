@@ -4,6 +4,8 @@ import {
   Bot,
   ClipboardCheck,
   ExternalLink,
+  Headphones,
+  Network,
   Plus,
   Trash2,
   Video,
@@ -157,36 +159,58 @@ export const LessonsPage: React.FC<LessonsPageProps> = ({
                   )}
                 </div>
 
-                <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('chat', lesson.id)}
-                    className="flex-1 min-h-[48px] px-4 rounded-xl rafiqi-btn-primary font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Bot className="w-4 h-4" />
-                    <span>اسأل بوتي</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('quiz', lesson.id)}
-                    className="flex-1 min-h-[48px] px-4 rounded-xl rafiqi-btn-gold font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <ClipboardCheck className="w-4 h-4" />
-                    <span>اختبرني</span>
-                  </button>
-
-                  {safeExternal && (
-                    <a
-                      href={lesson.videoUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label="فتح رابط الفيديو"
-                      className="min-w-[48px] min-h-[48px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0F1B4C] flex items-center justify-center"
+                <div className="pt-4 border-t border-slate-100 space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('chat', lesson.id)}
+                      className="flex-1 min-h-[46px] px-3.5 rounded-xl rafiqi-btn-primary font-bold text-sm flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
                     >
-                      <ExternalLink className="w-4 h-4" />
-                    </a>
-                  )}
+                      <Bot className="w-4 h-4 shrink-0" />
+                      <span>اسأل بوتي</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('quiz', lesson.id)}
+                      className="flex-1 min-h-[46px] px-3.5 rounded-xl rafiqi-btn-gold font-bold text-sm flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                    >
+                      <ClipboardCheck className="w-4 h-4 shrink-0" />
+                      <span>اختبرني</span>
+                    </button>
+
+                    {safeExternal && (
+                      <a
+                        href={lesson.videoUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label="فتح رابط الفيديو"
+                        className="min-w-[46px] min-h-[46px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0F1B4C] flex items-center justify-center shrink-0"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                      </a>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('podcast', lesson.id)}
+                      className="flex-1 min-h-[46px] px-3.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                    >
+                      <Headphones className="w-4 h-4 shrink-0" />
+                      <span>استمع كبودكاست</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('mind-map', lesson.id)}
+                      className="flex-1 min-h-[46px] px-3.5 rounded-xl bg-[#AED6F1]/45 hover:bg-[#AED6F1]/75 text-[#0F1B4C] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                    >
+                      <Network className="w-4 h-4 shrink-0 text-[#1E2BD6]" />
+                      <span>عرض كخريطة ذهنية</span>
+                    </button>
+                  </div>
                 </div>
               </article>
             );

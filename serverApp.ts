@@ -16,16 +16,21 @@ import {
 } from './serverStore.ts';
 import type {
   AdminTokenPayload,
+  PlatformStore,
   StoredBot,
+  StoredChallengeRoom,
+  StoredStudentMemory,
   StoredStudentProfile,
   StudentDirectoryRecord,
 } from './serverStore.ts';
 import {
   checkSupabaseTables,
+  fetchChallengeRoomFromSupabase,
   hydrateStoreFromSupabase,
   removeDeputyFromSupabase,
   removeLessonFromSupabase,
   removeStudentFromSupabase,
+  syncChallengeRoom,
   syncChat,
   syncDeputy,
   syncFile,
@@ -35,6 +40,7 @@ import {
   syncQuiz,
   syncSiteSettings,
   syncStudentAndBot,
+  syncStudentMemory,
   syncStudyPlan,
   syncSubscriptionRequest,
   verifyStudentInSupabase,
@@ -85,6 +91,245 @@ interface AuthenticatedRequest extends Request {
 
 interface AdminAuthenticatedRequest extends Request {
   admin?: AdminTokenPayload;
+}
+
+type ChallengeBroadcaster = (code: string, room: StoredChallengeRoom) => void;
+let challengeBroadcaster: ChallengeBroadcaster | null = null;
+
+export function registerChallengeBroadcaster(fn: ChallengeBroadcaster): void {
+  challengeBroadcaster = fn;
+}
+
+function broadcastChallengeRoom(room: StoredChallengeRoom): void {
+  if (challengeBroadcaster) {
+    challengeBroadcaster(room.code, room);
+  }
+}
+
+function inferSubjectFromTitle(title: string): string {
+  const t = title.trim();
+  if (/فيزياء|حركة|طاقة|كهرباء|مغناطيس|ضوء/.test(t)) return 'الفيزياء';
+  if (/كيمياء|ذرة|تفاعل|عنصر|محلول|حمض/.test(t)) return 'الكيمياء';
+  if (/أحياء|خلية|جسم|نبات|وراثة|دم/.test(t)) return 'الأحياء';
+  if (/علوم|تجربة|كون|طبيعة/.test(t)) return 'العلوم';
+  if (/رياضيات|جبر|هندسة|تفاضل|تكامل|معادلة|حساب|نسبة/.test(t)) return 'الرياضيات';
+  if (/عربي|نحو|صرف|بلاغة|إعراب|أدب|شعر/.test(t)) return 'اللغة العربية';
+  if (/إنجليزي|english|grammar|vocabulary/i.test(t)) return 'اللغة الإنجليزية';
+  if (/تاريخ|جغرافيا|اجتماعيات|حضارة|خريطة/.test(t)) return 'الدراسات الاجتماعية';
+  if (/حاسوب|برمجة|خوارزمية|شبكة|بيانات/.test(t)) return 'الحاسوب والبرمجة';
+  return t.split(/[\s\-:،]+/).slice(0, 2).join(' ') || 'مواد عامة';
+}
+
+function ensureStudentMemoryRecord(
+  store: PlatformStore,
+  userId: string
+): StoredStudentMemory {
+  if (!store.studentMemories[userId]) {
+    store.studentMemories[userId] = {
+      userId,
+      lastStudiedAt: null,
+      lessonStats: {},
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  return store.studentMemories[userId];
+}
+
+function recordMemoryActivity(
+  store: PlatformStore,
+  userId: string,
+  input: {
+    lessonId?: string | null;
+    lessonTitle: string;
+    correctCount: number;
+    totalCount: number;
+    reviewedOnly?: boolean;
+  }
+): StoredStudentMemory {
+  const now = new Date().toISOString();
+  const mem = ensureStudentMemoryRecord(store, userId);
+  mem.lastStudiedAt = now;
+  mem.updatedAt = now;
+
+  const key = input.lessonId || input.lessonTitle || 'general';
+  const existing = mem.lessonStats[key] || {
+    lessonId: key,
+    lessonTitle: input.lessonTitle || 'درس عام',
+    subject: inferSubjectFromTitle(input.lessonTitle || ''),
+    mistakesCount: 0,
+    attemptsCount: 0,
+    totalCorrect: 0,
+    totalQuestions: 0,
+    lastScoreLabel: '0/0',
+    lastAttemptAt: now,
+    lastReviewedAt: now,
+  };
+
+  existing.lessonTitle = input.lessonTitle || existing.lessonTitle;
+  existing.subject = inferSubjectFromTitle(existing.lessonTitle);
+  existing.lastReviewedAt = now;
+
+  if (!input.reviewedOnly && input.totalCount > 0) {
+    const mistakes = Math.max(0, input.totalCount - input.correctCount);
+    existing.mistakesCount += mistakes;
+    existing.attemptsCount += 1;
+    existing.totalCorrect += input.correctCount;
+    existing.totalQuestions += input.totalCount;
+    existing.lastScoreLabel = `${input.correctCount}/${input.totalCount}`;
+    existing.lastAttemptAt = now;
+  }
+
+  mem.lessonStats[key] = existing;
+  return mem;
+}
+
+function buildStudentMemoryView(store: PlatformStore, userId: string) {
+  const mem = store.studentMemories[userId];
+  const userLessons = store.studentLessons.filter((l) => l.userId === userId);
+  const userQuizzes = store.studentQuizzes.filter((q) => q.userId === userId);
+
+  const statsMap = new Map<
+    string,
+    {
+      lessonId: string;
+      lessonTitle: string;
+      subject: string;
+      mistakesCount: number;
+      attemptsCount: number;
+      totalCorrect: number;
+      totalQuestions: number;
+      lastScoreLabel: string;
+      lastAttemptAt: string;
+      lastReviewedAt: string;
+    }
+  >();
+
+  if (mem?.lessonStats) {
+    for (const [k, v] of Object.entries(mem.lessonStats)) {
+      statsMap.set(k, { ...v });
+    }
+  }
+
+  // Merge quiz history if not already counted in memory stats
+  for (const q of userQuizzes) {
+    const key = q.lessonId || q.lessonTitle || q.id;
+    if (!statsMap.has(key)) {
+      const title = q.lessonTitle || 'درس من الاختبارات';
+      const mistakes = Math.max(0, q.totalQuestions - q.score);
+      statsMap.set(key, {
+        lessonId: key,
+        lessonTitle: title,
+        subject: inferSubjectFromTitle(title),
+        mistakesCount: mistakes,
+        attemptsCount: 1,
+        totalCorrect: q.score,
+        totalQuestions: q.totalQuestions,
+        lastScoreLabel: `${q.score}/${q.totalQuestions}`,
+        lastAttemptAt: q.createdAt,
+        lastReviewedAt: q.createdAt,
+      });
+    }
+  }
+
+  const allStats = Array.from(statsMap.values());
+  const subjectBuckets = new Map<
+    string,
+    { correct: number; total: number; mistakes: number; attempts: number }
+  >();
+  for (const st of allStats) {
+    if (st.totalQuestions <= 0) continue;
+    const b = subjectBuckets.get(st.subject) || {
+      correct: 0,
+      total: 0,
+      mistakes: 0,
+      attempts: 0,
+    };
+    b.correct += st.totalCorrect;
+    b.total += st.totalQuestions;
+    b.mistakes += st.mistakesCount;
+    b.attempts += st.attemptsCount;
+    subjectBuckets.set(st.subject, b);
+  }
+
+  const weakSubjects = Array.from(subjectBuckets.entries())
+    .map(([subject, b]) => ({
+      subject,
+      accuracyPercent: b.total > 0 ? Math.round((b.correct / b.total) * 100) : 100,
+      mistakesCount: b.mistakes,
+      attemptsCount: b.attempts,
+    }))
+    .filter((s) => s.accuracyPercent < 85 || s.mistakesCount > 0)
+    .sort((a, b) => a.accuracyPercent - b.accuracyPercent)
+    .slice(0, 6);
+
+  const mistakeLessons = allStats
+    .filter((st) => st.mistakesCount > 0)
+    .sort((a, b) => b.mistakesCount - a.mistakesCount)
+    .slice(0, 6)
+    .map((st) => ({
+      lessonId: st.lessonId,
+      lessonTitle: st.lessonTitle,
+      mistakesCount: st.mistakesCount,
+      attemptsCount: st.attemptsCount,
+      lastScoreLabel: st.lastScoreLabel,
+      lastAttemptAt: st.lastAttemptAt,
+    }));
+
+  const nowMs = Date.now();
+  const alerts = userLessons
+    .map((lesson) => {
+      const st = statsMap.get(lesson.id);
+      const refIso = st?.lastReviewedAt || lesson.createdAt;
+      const daysSince = Math.max(
+        0,
+        Math.floor((nowMs - new Date(refIso).getTime()) / (24 * 60 * 60 * 1000))
+      );
+      const baseInterval = st && st.mistakesCount > 0 ? 2 : 3;
+      const daysUntilForget = Math.max(0, baseInterval - daysSince);
+      const timeLabel =
+        daysUntilForget === 0
+          ? 'قريباً جداً'
+          : daysUntilForget === 1
+            ? 'بعد يوم واحد'
+            : daysUntilForget === 2
+              ? 'بعد يومين'
+              : `بعد ${daysUntilForget} أيام`;
+
+      return {
+        lessonId: lesson.id,
+        lessonTitle: lesson.title,
+        daysUntilForget,
+        daysSinceReview: daysSince,
+        message:
+          daysUntilForget === 0
+            ? `انت على وشك نسيان درس ${lesson.title}، راجعه الآن`
+            : `انت بتنسى درس ${lesson.title} ${timeLabel}، راجعه الآن`,
+      };
+    })
+    .sort((a, b) => a.daysUntilForget - b.daysUntilForget)
+    .slice(0, 5);
+
+  const lastStudiedAt =
+    mem?.lastStudiedAt ||
+    userQuizzes[0]?.createdAt ||
+    userLessons[0]?.createdAt ||
+    null;
+
+  return {
+    lastStudiedAt,
+    weakSubjects,
+    mistakeLessons,
+    alerts,
+  };
+}
+
+function parseJsonClean<T>(rawText: string | undefined, fallback: T): T {
+  const cleaned = (rawText || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '');
+  if (!cleaned) return fallback;
+  return JSON.parse(cleaned) as T;
 }
 
 function isAllowedOrigin(origin: string): boolean {
@@ -876,6 +1121,8 @@ export function createExpressApiApp(): Express {
           n.target.toLowerCase() === (student?.username || '').toLowerCase()
       );
 
+      const memory = buildStudentMemoryView(store, userId);
+
       res.json({
         profile,
         bot,
@@ -883,6 +1130,7 @@ export function createExpressApiApp(): Express {
         files,
         quizzes,
         plans,
+        memory,
         studentMeta: student
           ? {
               id: student.id,
@@ -1103,7 +1351,14 @@ export function createExpressApiApp(): Express {
       const store = loadStore();
       await safeCloudSync(() => syncQuiz(quiz));
       store.studentQuizzes.unshift(quiz);
+      const updatedMem = recordMemoryActivity(store, req.userId!, {
+        lessonId: quiz.lessonId,
+        lessonTitle: quiz.lessonTitle || 'اختبار درس',
+        correctCount: quiz.score,
+        totalCount: quiz.totalQuestions,
+      });
       saveStore(store);
+      void syncStudentMemory(updatedMem);
       res.json({ quiz });
     })
   );
@@ -2605,6 +2860,1075 @@ ${quizList || 'لم يجرِ اختبارات بعد.'}
         res.status(formatted.status).json({ error: formatted.message });
       }
     }
+  );
+
+  // ---------------- 6 NEW STUDENT FEATURES ENDPOINTS ----------------
+
+  // 1. Live Study Session ("رفيقي يذاكر معي Live")
+  app.post(
+    '/api/live-study/prepare',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const { lesson, relatedFiles } = req.body as {
+        lesson?: { title?: string; content?: string; summary?: string } | null;
+        relatedFiles?: Array<{
+          fileName?: string;
+          extractedText?: string;
+          summary?: string;
+        }>;
+      };
+
+      if (!lesson) {
+        res.status(400).json({ error: 'يرجى اختيار درس لبدء جلسة المذاكرة.' });
+        return;
+      }
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({
+          error: 'مفتاح الذكاء الاصطناعي (GEMINI_API_KEY) غير مضبوط حالياً.',
+        });
+        return;
+      }
+
+      const filesContext = (relatedFiles || [])
+        .map((f) => `${f.fileName || 'ملف'}: ${f.extractedText || f.summary || ''}`)
+        .join('\n');
+
+      const prompt = `أنت "رفيقي"، معلم خصوصي تشرح الدرس للطالب مقطعاً بمقطع بأسلوب ودود وواضح.
+عنوان الدرس: ${lesson.title || 'درس الطالب'}
+محتوى الدرس:
+${lesson.content || lesson.summary || ''}
+${filesContext}
+
+قسّم الدرس إلى 4 مقاطع تعليمية متسلسلة (segments).
+لكل مقطع:
+- "id": معرف فريد مثل "seg-1"
+- "title": عنوان قصير للمقطع
+- "explanation": شرح مبسط وممتع للمقطع (3-5 جمل)
+- "question": سؤال واحد فقط واضح يختبر فهم الطالب لهذا المقطع
+- "expectedAnswer": الإجابة النموذجية المختصرة
+- "hint": تلميح سريع يساعد الطالب`;
+
+      const response = await generateWithRetry({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              segments: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    id: { type: Type.STRING },
+                    title: { type: Type.STRING },
+                    explanation: { type: Type.STRING },
+                    question: { type: Type.STRING },
+                    expectedAnswer: { type: Type.STRING },
+                    hint: { type: Type.STRING },
+                  },
+                  required: [
+                    'id',
+                    'title',
+                    'explanation',
+                    'question',
+                    'expectedAnswer',
+                    'hint',
+                  ],
+                },
+              },
+            },
+            required: ['segments'],
+          },
+        },
+      });
+
+      const parsed = parseJsonClean<{
+        segments?: Array<{
+          id: string;
+          title: string;
+          explanation: string;
+          question: string;
+          expectedAnswer: string;
+          hint: string;
+        }>;
+      }>(response.text, {});
+
+      res.json({ segments: (parsed.segments || []).slice(0, 5) });
+    })
+  );
+
+  app.post(
+    '/api/live-study/evaluate',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const { segmentTitle, explanation, question, expectedAnswer, studentAnswer } =
+        req.body as {
+          segmentTitle?: string;
+          explanation?: string;
+          question?: string;
+          expectedAnswer?: string;
+          studentAnswer?: string;
+        };
+
+      if (!studentAnswer || !studentAnswer.trim()) {
+        res.status(400).json({ error: 'يرجى كتابة أو نطق إجابتك أولاً.' });
+        return;
+      }
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({
+          error: 'مفتاح الذكاء الاصطناعي (GEMINI_API_KEY) غير مضبوط حالياً.',
+        });
+        return;
+      }
+
+      const prompt = `أنت "رفيقي"، معلم خصوصي لطالب عربي في جلسة مذاكرة مباشرة.
+المقطع: ${segmentTitle || ''}
+الشرح السابق: ${explanation || ''}
+السؤال المطروح: ${question || ''}
+الإجابة النموذجية: ${expectedAnswer || ''}
+إجابة الطالب: ${studentAnswer.trim()}
+
+قيّم إجابة الطالب بمرونة وإنصاف (اقبل المعنى الصحيح حتى لو اختلف الصياغة):
+- "isCorrect": true إذا كانت الإجابة صحيحة أو توصل الفكرة الأساسية، و false إذا كانت خاطئة أو ناقصة جداً.
+- "feedback": تعليق مشجع ومباشر للطالب باللغة العربية.
+- "simplerExplanation": إذا كانت خطأ، اشرح نفس المقطع بطريقة أبسط بكثير ومختلفة؛ وإذا كانت صح، لخّص النقطة في جملة تعزيزية.
+- "newExample": مثال جديد واقعي وبسيط يوضح الفكرة أكثر.`;
+
+      const response = await generateWithRetry({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              isCorrect: { type: Type.BOOLEAN },
+              feedback: { type: Type.STRING },
+              simplerExplanation: { type: Type.STRING },
+              newExample: { type: Type.STRING },
+            },
+            required: [
+              'isCorrect',
+              'feedback',
+              'simplerExplanation',
+              'newExample',
+            ],
+          },
+        },
+      });
+
+      const parsed = parseJsonClean<{
+        isCorrect?: boolean;
+        feedback?: string;
+        simplerExplanation?: string;
+        newExample?: string;
+      }>(response.text, {});
+
+      res.json({
+        isCorrect: Boolean(parsed.isCorrect),
+        feedback: parsed.feedback || 'إجابة ممتازة!',
+        simplerExplanation: parsed.simplerExplanation || '',
+        newExample: parsed.newExample || '',
+      });
+    })
+  );
+
+  app.post(
+    '/api/live-study/complete',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const { lessonId, lessonTitle, correctCount, totalCount } = req.body as {
+        lessonId?: string | null;
+        lessonTitle?: string;
+        correctCount?: number;
+        totalCount?: number;
+      };
+      const store = loadStore();
+      const mem = recordMemoryActivity(store, req.userId!, {
+        lessonId,
+        lessonTitle: lessonTitle || 'جلسة مذاكرة حية',
+        correctCount: Number(correctCount) || 0,
+        totalCount: Math.max(1, Number(totalCount) || 1),
+      });
+      saveStore(store);
+      await syncStudentMemory(mem);
+      res.json({ memory: buildStudentMemoryView(store, req.userId!) });
+    })
+  );
+
+  // 2. Lesson to Podcast ("حوّل درسك لبودكاست")
+  app.post(
+    '/api/podcast/generate',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const { lesson, relatedFiles } = req.body as {
+        lesson?: { title?: string; content?: string; summary?: string } | null;
+        relatedFiles?: Array<{
+          fileName?: string;
+          extractedText?: string;
+          summary?: string;
+        }>;
+      };
+
+      if (!lesson) {
+        res.status(400).json({ error: 'يرجى اختيار درس لتحويله إلى بودكاست.' });
+        return;
+      }
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({
+          error: 'مفتاح الذكاء الاصطناعي (GEMINI_API_KEY) غير مضبوط حالياً.',
+        });
+        return;
+      }
+
+      const filesContext = (relatedFiles || [])
+        .map((f) => `${f.fileName || 'ملف'}: ${f.extractedText || f.summary || ''}`)
+        .join('\n');
+
+      const scriptPrompt = `حوّل هذا الدرس إلى حوار بودكاست تعليمي ممتع وطبيعي باللغة العربية بين شخصيتين:
+- "المعلم": يشرح ويسأل أسئلة ذكية تقود الحوار.
+- "الطالب": يسأل أو يجيب بحماس ويلخص الفكرة بأسلوب بسيط.
+
+عنوان الدرس: ${lesson.title || 'درس تعليمي'}
+محتوى الدرس:
+${lesson.content || lesson.summary || ''}
+${filesContext}
+
+المطلوب مصفوفة turns من 6 إلى 8 فقرات حوارية متبادلة (المعلم يسأل ثم الطالب يجيب). اجعل كل جملة واضحة وطبيعية للقراءة الصوتية دون رموز تنسيق.`;
+
+      const scriptRes = await generateWithRetry({
+        model: 'gemini-4-hydrogen',
+        contents: scriptPrompt,
+        config: {
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              turns: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    speaker: { type: Type.STRING },
+                    text: { type: Type.STRING },
+                  },
+                  required: ['speaker', 'text'],
+                },
+              },
+            },
+            required: ['title', 'turns'],
+          },
+        },
+      });
+
+      const parsedScript = parseJsonClean<{
+        title?: string;
+        turns?: Array<{ speaker: string; text: string }>;
+      }>(scriptRes.text, {});
+
+      const turns = (parsedScript.turns || []).slice(0, 10).map((t) => ({
+        speaker: (t.speaker.includes('طالب') ? 'الطالب' : 'المعلم') as
+          | 'المعلم'
+          | 'الطالب',
+        text: t.text.replace(/[*#_`~]/g, '').trim(),
+      }));
+
+      const totalWords = turns.reduce(
+        (acc, t) => acc + t.text.split(/\s+/).length,
+        0
+      );
+      const estimatedDurationSec = Math.max(25, Math.round(totalWords * 0.55));
+
+      let audioBase64: string | null = null;
+      let mimeType: string | null = null;
+
+      // Generate dual-speaker WAV podcast audio via Gemini 3.8 Flash TTS so background / lock-screen playback works natively
+      if (turns.length >= 2) {
+        try {
+          const parts = turns.slice(0, 8).map((t) => {
+            const sp = t.speaker === 'المعلم' ? 'Teacher' : 'Student';
+            return {
+              text: `${sp}: ${t.text.slice(0, 260)}`,
+              speechMetadata: {
+                speaker: sp,
+                style:
+                  sp === 'Teacher'
+                    ? 'Warm, clear Arabic educator podcast host'
+                    : 'Curious, articulate Arabic student co-host',
+              },
+            };
+          });
+
+          const ttsRes = await generateWithRetry(
+            {
+              model: 'gemini-3.8-flash-tts',
+              contents: [{ role: 'user', parts }],
+              config: {
+                responseModalities: ['AUDIO'],
+                speechConfig: {
+                  multiSpeakerVoiceConfig: {
+                    speakerVoiceConfigs: [
+                      {
+                        speaker: 'Teacher',
+                        voiceConfig: {
+                          prebuiltVoiceConfig: { voiceName: 'Puck' },
+                        },
+                      },
+                      {
+                        speaker: 'Student',
+                        voiceConfig: {
+                          prebuiltVoiceConfig: { voiceName: 'Kore' },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+            true
+          );
+
+          const rawAudio =
+            ttsRes.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+          if (rawAudio) {
+            audioBase64 = rawAudio;
+            mimeType = 'audio/wav';
+          }
+        } catch (ttsErr) {
+          console.warn(
+            'Podcast multi-speaker TTS fallback to dialogue player:',
+            ttsErr instanceof Error ? ttsErr.message : ttsErr
+          );
+        }
+      }
+
+      res.json({
+        title: parsedScript.title || `بودكاست: ${lesson.title || 'درسك'}`,
+        turns,
+        audioBase64,
+        mimeType,
+        estimatedDurationSec,
+      });
+    })
+  );
+
+  // 3. Oral Voice Exam ("امتحان شفوي بالصوت")
+  app.post(
+    '/api/oral-exam/questions',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const { lesson, relatedFiles } = req.body as {
+        lesson?: { title?: string; content?: string; summary?: string } | null;
+        relatedFiles?: Array<{
+          fileName?: string;
+          extractedText?: string;
+          summary?: string;
+        }>;
+      };
+
+      if (!lesson) {
+        res.status(400).json({ error: 'يرجى اختيار درس لبدء الامتحان الشفوي.' });
+        return;
+      }
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({
+          error: 'مفتاح الذكاء الاصطناعي (GEMINI_API_KEY) غير مضبوط حالياً.',
+        });
+        return;
+      }
+
+      const filesContext = (relatedFiles || [])
+        .map((f) => `${f.fileName || 'ملف'}: ${f.extractedText || f.summary || ''}`)
+        .join('\n');
+
+      const prompt = `أنشئ 5 أسئلة امتحان شفوي واضحة ومباشرة باللغة العربية من هذا الدرس فقط:
+عنوان الدرس: ${lesson.title || 'درس الطالب'}
+المحتوى:
+${lesson.content || lesson.summary || ''}
+${filesContext}
+
+لكل سؤال من الـ 5:
+- "question": نص السؤال المناسب للنطق الصوتي (قصير وواضح).
+- "modelAnswer": الإجابة النموذجية الكاملة.
+- "keyPoints": 2 إلى 3 نقاط مفتاحية يجب ذكرها في الإجابة.`;
+
+      const response = await generateWithRetry({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              questions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    question: { type: Type.STRING },
+                    modelAnswer: { type: Type.STRING },
+                    keyPoints: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                  },
+                  required: ['question', 'modelAnswer', 'keyPoints'],
+                },
+              },
+            },
+            required: ['questions'],
+          },
+        },
+      });
+
+      const parsed = parseJsonClean<{
+        questions?: Array<{
+          question: string;
+          modelAnswer: string;
+          keyPoints: string[];
+        }>;
+      }>(response.text, {});
+
+      res.json({ questions: (parsed.questions || []).slice(0, 5) });
+    })
+  );
+
+  app.post(
+    '/api/oral-exam/grade',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const { question, modelAnswer, keyPoints, studentSpokenAnswer } =
+        req.body as {
+          question?: string;
+          modelAnswer?: string;
+          keyPoints?: string[];
+          studentSpokenAnswer?: string;
+        };
+
+      if (!studentSpokenAnswer || !studentSpokenAnswer.trim()) {
+        res.status(400).json({ error: 'لم تصل إجابتك الصوتية، حاول التحدث مرة أخرى.' });
+        return;
+      }
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({
+          error: 'مفتاح الذكاء الاصطناعي (GEMINI_API_KEY) غير مضبوط حالياً.',
+        });
+        return;
+      }
+
+      const prompt = `أنت ممتحن شفوي ودود باللغة العربية اسمك "رفيقي".
+السؤال: ${question || ''}
+الإجابة النموذجية: ${modelAnswer || ''}
+النقاط المفتاحية: ${(keyPoints || []).join('، ')}
+إجابة الطالب الشفوية: ${studentSpokenAnswer.trim()}
+
+قيّم الإجابة من درجتين (0 أو 1 أو 2 فقط — لأن الامتحان من 5 أسئلة والدرجة النهائية من 10):
+- "scoreOutOfTwo": 2 إذا أصاب الفكرة بوضوح، 1 إذا أصاب جزءاً وترك جزءاً، 0 إذا أخطأ تماماً.
+- "whatWasRight": اذكر بوضوح ما أصاب فيه الطالب ("وش الصح").
+- "whatWasWrong": اذكر بوضوح ما أخطأ فيه أو نقص من إجابته ("وش الغلط").
+- "spokenFeedback": رد صوتي طبيعي وودود يُقرأ للطالب بالعربية بدون رموز تنسيق، يخبره بالصح والخطأ ودرجته في السؤال.`;
+
+      const response = await generateWithRetry({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              scoreOutOfTwo: { type: Type.INTEGER },
+              whatWasRight: { type: Type.STRING },
+              whatWasWrong: { type: Type.STRING },
+              spokenFeedback: { type: Type.STRING },
+            },
+            required: [
+              'scoreOutOfTwo',
+              'whatWasRight',
+              'whatWasWrong',
+              'spokenFeedback',
+            ],
+          },
+        },
+      });
+
+      const parsed = parseJsonClean<{
+        scoreOutOfTwo?: number;
+        whatWasRight?: string;
+        whatWasWrong?: string;
+        spokenFeedback?: string;
+      }>(response.text, {});
+
+      const clampedScore = Math.max(
+        0,
+        Math.min(2, Math.round(Number(parsed.scoreOutOfTwo) || 0))
+      );
+
+      res.json({
+        scoreOutOfTwo: clampedScore,
+        whatWasRight: parsed.whatWasRight || 'أحسنت المحاولة.',
+        whatWasWrong: parsed.whatWasWrong || 'لا توجد أخطاء جوهرية.',
+        spokenFeedback: parsed.spokenFeedback || 'شكراً لإجابتك.',
+      });
+    })
+  );
+
+  app.post(
+    '/api/oral-exam/complete',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const { lessonId, lessonTitle, scoreOutOfTen } = req.body as {
+        lessonId?: string | null;
+        lessonTitle?: string;
+        scoreOutOfTen?: number;
+      };
+      const clamped = Math.max(0, Math.min(10, Math.round(Number(scoreOutOfTen) || 0)));
+      const store = loadStore();
+      const mem = recordMemoryActivity(store, req.userId!, {
+        lessonId,
+        lessonTitle: lessonTitle || 'امتحان شفوي',
+        correctCount: clamped,
+        totalCount: 10,
+      });
+      saveStore(store);
+      await syncStudentMemory(mem);
+      res.json({ memory: buildStudentMemoryView(store, req.userId!) });
+    })
+  );
+
+  // 4. Automatic Mind Map ("خريطة ذهنية تلقائية")
+  app.post(
+    '/api/mind-map/generate',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const { lesson, relatedFiles } = req.body as {
+        lesson?: { title?: string; content?: string; summary?: string } | null;
+        relatedFiles?: Array<{
+          fileName?: string;
+          extractedText?: string;
+          summary?: string;
+        }>;
+      };
+
+      if (!lesson) {
+        res.status(400).json({ error: 'يرجى اختيار درس لإنشاء الخريطة الذهنية.' });
+        return;
+      }
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({
+          error: 'مفتاح الذكاء الاصطناعي (GEMINI_API_KEY) غير مضبوط حالياً.',
+        });
+        return;
+      }
+
+      const filesContext = (relatedFiles || [])
+        .map((f) => `${f.fileName || 'ملف'}: ${f.extractedText || f.summary || ''}`)
+        .join('\n');
+
+      const prompt = `حوّل هذا الدرس إلى خريطة ذهنية هرمية باللغة العربية:
+عنوان الدرس: ${lesson.title || 'درس الطالب'}
+المحتوى:
+${lesson.content || lesson.summary || ''}
+${filesContext}
+
+المطلوب بصيغة JSON:
+- "centerTitle": عنوان الدرس المركزي
+- "centerSummary": وصف مختصر للفكرة المركزية (جملتان)
+- "branches": مصفوفة من 4 إلى 6 فروع رئيسية، كل فرع يحتوي على:
+  - "id": مثل "b1"
+  - "title": عنوان الفرع الرئيسي
+  - "explanation": شرح وافٍ وواضح لهذا الفرع عند الضغط عليه
+  - "children": مصفوفة من 2 إلى 3 فروع صغيرة، كل فرع صغير يحتوي على:
+    - "id": مثل "b1-1"
+    - "title": عنوان الفرع الصغير
+    - "explanation": شرح مفيد للفرع الصغير ومثال سريع عند الضغط عليه`;
+
+      const response = await generateWithRetry({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              centerTitle: { type: Type.STRING },
+              centerSummary: { type: Type.STRING },
+              branches: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    id: { type: Type.STRING },
+                    title: { type: Type.STRING },
+                    explanation: { type: Type.STRING },
+                    children: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          id: { type: Type.STRING },
+                          title: { type: Type.STRING },
+                          explanation: { type: Type.STRING },
+                        },
+                        required: ['id', 'title', 'explanation'],
+                      },
+                    },
+                  },
+                  required: ['id', 'title', 'explanation', 'children'],
+                },
+              },
+            },
+            required: ['centerTitle', 'centerSummary', 'branches'],
+          },
+        },
+      });
+
+      const parsed = parseJsonClean<{
+        centerTitle?: string;
+        centerSummary?: string;
+        branches?: Array<{
+          id: string;
+          title: string;
+          explanation: string;
+          children: Array<{ id: string; title: string; explanation: string }>;
+        }>;
+      }>(response.text, {});
+
+      res.json({
+        centerTitle: parsed.centerTitle || lesson.title || 'خريطة الدرس',
+        centerSummary: parsed.centerSummary || lesson.summary || '',
+        branches: parsed.branches || [],
+      });
+    })
+  );
+
+  // 5. Friends Challenge Rooms ("تحدي الأصدقاء")
+  app.post(
+    '/api/challenges/create',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const { lesson, topic, displayName } = req.body as {
+        lesson?: { title?: string; content?: string; summary?: string } | null;
+        topic?: string;
+        displayName?: string;
+      };
+
+      const challengeTitle =
+        lesson?.title || (topic || '').trim() || 'تحدي المعلومات العامة';
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({
+          error: 'مفتاح الذكاء الاصطناعي (GEMINI_API_KEY) غير مضبوط حالياً.',
+        });
+        return;
+      }
+
+      const prompt = `أنشئ تحدي اختبار سريع من 5 أسئلة اختيار من متعدد باللغة العربية لمسابقة جماعية بين الأصدقاء (المدة 5 دقائق):
+موضوع التحدي: ${challengeTitle}
+المحتوى:
+${lesson?.content || lesson?.summary || topic || challengeTitle}
+
+لكل سؤال من الـ 5:
+- "question": نص السؤال
+- "difficulty": "متوسط"
+- "options": 4 خيارات واضحة
+- "correctIndex": رقم الإجابة الصحيحة (0 إلى 3)
+- "explanation": شرح مختصر جداً`;
+
+      const response = await generateWithRetry({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              questions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    question: { type: Type.STRING },
+                    difficulty: { type: Type.STRING },
+                    options: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    correctIndex: { type: Type.INTEGER },
+                    explanation: { type: Type.STRING },
+                  },
+                  required: [
+                    'question',
+                    'difficulty',
+                    'options',
+                    'correctIndex',
+                    'explanation',
+                  ],
+                },
+              },
+            },
+            required: ['questions'],
+          },
+        },
+      });
+
+      const parsed = parseJsonClean<{
+        questions?: StoredChallengeRoom['questions'];
+      }>(response.text, {});
+
+      const questions = (parsed.questions || []).slice(0, 5);
+      if (questions.length === 0) {
+        res.status(500).json({ error: 'تعذر توليد أسئلة التحدي، حاول مرة أخرى.' });
+        return;
+      }
+
+      const store = loadStore();
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      let code = '';
+      for (let attempt = 0; attempt < 10; attempt++) {
+        let candidate = '';
+        for (let i = 0; i < 6; i++) {
+          candidate += chars[Math.floor(Math.random() * chars.length)];
+        }
+        if (!store.challengeRooms[candidate]) {
+          code = candidate;
+          break;
+        }
+      }
+      if (!code) {
+        code = crypto.randomBytes(3).toString('hex').toUpperCase();
+      }
+
+      const hostName =
+        (displayName || '').trim() ||
+        store.studentProfiles[req.userId!]?.fullName ||
+        req.userUsername ||
+        'المضيف';
+      const now = new Date().toISOString();
+
+      const room: StoredChallengeRoom = {
+        code,
+        hostUserId: req.userId!,
+        hostName,
+        lessonTitle: challengeTitle,
+        status: 'waiting',
+        durationSec: 300,
+        createdAt: now,
+        startedAt: null,
+        endsAt: null,
+        questions,
+        participants: [
+          {
+            userId: req.userId!,
+            displayName: hostName,
+            joinedAt: now,
+            finishedAt: null,
+          },
+        ],
+      };
+
+      store.challengeRooms[code] = room;
+      saveStore(store);
+      await syncChallengeRoom(room);
+      broadcastChallengeRoom(room);
+
+      res.json({ room });
+    })
+  );
+
+  app.post(
+    '/api/challenges/join',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const { code, displayName } = req.body as {
+        code?: string;
+        displayName?: string;
+      };
+      const cleanCode = (code || '').trim().toUpperCase();
+      if (!cleanCode) {
+        res.status(400).json({ error: 'يرجى إدخال كود الغرفة.' });
+        return;
+      }
+
+      const store = loadStore();
+      let room: StoredChallengeRoom | null =
+        store.challengeRooms[cleanCode] ||
+        (await fetchChallengeRoomFromSupabase(cleanCode));
+
+      if (!room) {
+        res.status(404).json({ error: 'لم يتم العثور على غرفة بهذا الكود.' });
+        return;
+      }
+
+      const playerName =
+        (displayName || '').trim() ||
+        store.studentProfiles[req.userId!]?.fullName ||
+        req.userUsername ||
+        'طالب';
+
+      if (!room.participants.some((p) => p.userId === req.userId)) {
+        room.participants.push({
+          userId: req.userId!,
+          displayName: playerName,
+          joinedAt: new Date().toISOString(),
+          finishedAt: null,
+        });
+      }
+
+      store.challengeRooms[cleanCode] = room;
+      saveStore(store);
+      await syncChallengeRoom(room);
+      broadcastChallengeRoom(room);
+
+      res.json({ room });
+    })
+  );
+
+  app.get(
+    '/api/challenges/:code',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const cleanCode = String(req.params.code || '').trim().toUpperCase();
+      const store = loadStore();
+      const remoteRoom = await fetchChallengeRoomFromSupabase(cleanCode);
+      const room = remoteRoom || store.challengeRooms[cleanCode];
+      if (!room) {
+        res.status(404).json({ error: 'الغرفة غير موجودة.' });
+        return;
+      }
+
+      // Auto-finish if 5 minutes expired
+      if (
+        room.status === 'active' &&
+        room.endsAt &&
+        Date.now() >= new Date(room.endsAt).getTime()
+      ) {
+        room.status = 'finished';
+        store.challengeRooms[cleanCode] = room;
+        saveStore(store);
+        await syncChallengeRoom(room);
+      } else {
+        store.challengeRooms[cleanCode] = room;
+      }
+
+      res.json({ room });
+    })
+  );
+
+  app.post(
+    '/api/challenges/:code/start',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const cleanCode = String(req.params.code || '').trim().toUpperCase();
+      const store = loadStore();
+      const room =
+        (await fetchChallengeRoomFromSupabase(cleanCode)) ||
+        store.challengeRooms[cleanCode];
+
+      if (!room) {
+        res.status(404).json({ error: 'الغرفة غير موجودة.' });
+        return;
+      }
+      if (room.hostUserId !== req.userId) {
+        res.status(403).json({ error: 'منشئ الغرفة فقط يمكنه بدء التحدي.' });
+        return;
+      }
+
+      if (room.status === 'waiting') {
+        const startMs = Date.now();
+        room.status = 'active';
+        room.startedAt = new Date(startMs).toISOString();
+        room.endsAt = new Date(startMs + room.durationSec * 1000).toISOString();
+        store.challengeRooms[cleanCode] = room;
+        saveStore(store);
+        await syncChallengeRoom(room);
+        broadcastChallengeRoom(room);
+      }
+
+      res.json({ room });
+    })
+  );
+
+  app.post(
+    '/api/challenges/:code/submit',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const cleanCode = String(req.params.code || '').trim().toUpperCase();
+      const { answers } = req.body as { answers?: Record<string, number> };
+
+      const store = loadStore();
+      const room =
+        (await fetchChallengeRoomFromSupabase(cleanCode)) ||
+        store.challengeRooms[cleanCode];
+
+      if (!room) {
+        res.status(404).json({ error: 'الغرفة غير موجودة.' });
+        return;
+      }
+
+      const player = room.participants.find((p) => p.userId === req.userId);
+      if (!player) {
+        res.status(403).json({ error: 'أنت غير مسجل في هذه الغرفة.' });
+        return;
+      }
+
+      if (!player.finishedAt) {
+        const answerMap = answers || {};
+        const score = room.questions.reduce(
+          (acc, q, idx) =>
+            acc + (answerMap[String(idx)] === q.correctIndex ? 1 : 0),
+          0
+        );
+        const total = room.questions.length || 1;
+        const accuracyPercent = Math.round((score / total) * 100);
+        const startMs = room.startedAt
+          ? new Date(room.startedAt).getTime()
+          : Date.now();
+        const elapsedMs = Math.max(
+          1000,
+          Math.min(room.durationSec * 1000, Date.now() - startMs)
+        );
+
+        player.score = score;
+        player.totalQuestions = total;
+        player.accuracyPercent = accuracyPercent;
+        player.elapsedMs = elapsedMs;
+        player.finishedAt = new Date().toISOString();
+      }
+
+      if (
+        room.participants.every((p) => Boolean(p.finishedAt)) ||
+        (room.endsAt && Date.now() >= new Date(room.endsAt).getTime())
+      ) {
+        room.status = 'finished';
+      }
+
+      store.challengeRooms[cleanCode] = room;
+      saveStore(store);
+      await syncChallengeRoom(room);
+      broadcastChallengeRoom(room);
+
+      res.json({ room });
+    })
+  );
+
+  // 6. Companion Memory ("ذاكرة الرفيق")
+  app.get(
+    '/api/memory',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const store = loadStore();
+      res.json({ memory: buildStudentMemoryView(store, req.userId!) });
+    }
+  );
+
+  app.post(
+    '/api/memory/quick-review',
+    requireAuth,
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
+      const { lessonId, lessonTitle, lessonContent } = req.body as {
+        lessonId?: string;
+        lessonTitle?: string;
+        lessonContent?: string;
+      };
+
+      const store = loadStore();
+      const matchedLesson = store.studentLessons.find(
+        (l) => l.userId === req.userId && l.id === lessonId
+      );
+      const title = matchedLesson?.title || lessonTitle || 'مراجعة سريعة';
+      const content =
+        matchedLesson?.content ||
+        matchedLesson?.summary ||
+        lessonContent ||
+        title;
+
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({
+          error: 'مفتاح الذكاء الاصطناعي (GEMINI_API_KEY) غير مضبوط حالياً.',
+        });
+        return;
+      }
+
+      const prompt = `أنشئ مراجعة سريعة جداً (دقيقة واحدة) باللغة العربية لتثبيت هذا الدرس قبل نسيانه:
+عنوان الدرس: ${title}
+المحتوى:
+${content}
+
+المطلوب بصيغة JSON:
+- "lessonTitle": عنوان الدرس
+- "keyPoints": 3 إلى 4 نقاط مركزة تلخص أهم ما في الدرس
+- "quickCheckQuestion": سؤال سريع واحد للتأكد من التذكر
+- "quickCheckAnswer": إجابته النموذجية المختصرة
+- "encouragement": رسالة تشجيعية دافئة للطالب`;
+
+      const response = await generateWithRetry({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              lessonTitle: { type: Type.STRING },
+              keyPoints: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              quickCheckQuestion: { type: Type.STRING },
+              quickCheckAnswer: { type: Type.STRING },
+              encouragement: { type: Type.STRING },
+            },
+            required: [
+              'lessonTitle',
+              'keyPoints',
+              'quickCheckQuestion',
+              'quickCheckAnswer',
+              'encouragement',
+            ],
+          },
+        },
+      });
+
+      const parsed = parseJsonClean<{
+        lessonTitle?: string;
+        keyPoints?: string[];
+        quickCheckQuestion?: string;
+        quickCheckAnswer?: string;
+        encouragement?: string;
+      }>(response.text, {});
+
+      const mem = recordMemoryActivity(store, req.userId!, {
+        lessonId: matchedLesson?.id || lessonId || null,
+        lessonTitle: title,
+        correctCount: 0,
+        totalCount: 0,
+        reviewedOnly: true,
+      });
+      saveStore(store);
+      await syncStudentMemory(mem);
+
+      res.json({
+        review: {
+          lessonTitle: parsed.lessonTitle || title,
+          keyPoints: parsed.keyPoints || [],
+          quickCheckQuestion: parsed.quickCheckQuestion || '',
+          quickCheckAnswer: parsed.quickCheckAnswer || '',
+          encouragement:
+            parsed.encouragement || 'ممتاز! تمت مراجعة الدرس وتنشيط ذاكرتك.',
+        },
+        memory: buildStudentMemoryView(store, req.userId!),
+      });
+    })
   );
 
   app.use(

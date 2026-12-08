@@ -12,12 +12,20 @@ import {
   ArrowLeft,
   Bell,
   AlertCircle,
+  Radio,
+  Headphones,
+  Mic,
+  Network,
+  Trophy,
+  Brain,
+  Sparkles,
 } from 'lucide-react';
 import type {
   Lesson,
   MyBot,
   PageId,
   StudentFile,
+  StudentMemoryData,
   StudentNotification,
   StudentProfile,
 } from '../types';
@@ -29,11 +37,64 @@ interface StudentHomePageProps {
   lessons: Lesson[];
   files: StudentFile[];
   notifications?: StudentNotification[];
+  memory?: StudentMemoryData | null;
   onProfileUpdated: (updated: StudentProfile) => void;
   onNavigate: (page: PageId, lessonId?: string) => void;
+  onQuickReview: (lessonId: string) => void;
   onOpenAddLesson: () => void;
   onOpenUploadFile: () => void;
 }
+
+const SMART_FEATURES: Array<{
+  page: PageId;
+  title: string;
+  desc: string;
+  icon: React.ComponentType<{ className?: string }>;
+  iconBg: string;
+}> = [
+  {
+    page: 'live-study',
+    title: 'رفيقي يذاكر معي Live',
+    desc: 'يشرح لك الدرس مقطعاً مقطعاً ويسألك بعد كل جزء، وإذا أخطأت يبسط الشرح بمثال جديد.',
+    icon: Radio,
+    iconBg: 'bg-[#1E2BD6] text-white',
+  },
+  {
+    page: 'podcast',
+    title: 'حوّل درسك لبودكاست',
+    desc: 'استمع لأي درس كحوار صوتي بين معلم يسأل وطالب يجيب حتى عند قفل الشاشة.',
+    icon: Headphones,
+    iconBg: 'bg-[#7C3AED] text-white',
+  },
+  {
+    page: 'oral-exam',
+    title: 'امتحان شفوي بالصوت',
+    desc: 'يسألك رفيقي بالصوت وتجيب بالميكروفون ليصحح لك ويمنحك درجة من 10.',
+    icon: Mic,
+    iconBg: 'bg-[#FFC107] text-[#0F1B4C]',
+  },
+  {
+    page: 'mind-map',
+    title: 'خريطة ذهنية تلقائية',
+    desc: 'حوّل درسك لخريطة تفاعلية: عنوان الدرس بالمنتصف وحوله فروع تتوسع بالضغط.',
+    icon: Network,
+    iconBg: 'bg-[#1E2BD6] text-white',
+  },
+  {
+    page: 'challenge',
+    title: 'تحدي الأصدقاء',
+    desc: 'أنشئ غرفة بكود وتنافس مع أصحابك في اختبار 5 دقائق مع لوحة ترتيب مباشرة.',
+    icon: Trophy,
+    iconBg: 'bg-[#FFC107] text-[#0F1B4C]',
+  },
+  {
+    page: 'memory',
+    title: 'ذاكرة الرفيق',
+    desc: 'يتابع المواد التي تضعف فيها وأخطاءك المتكررة وينبهك قبل نسيان أي درس.',
+    icon: Brain,
+    iconBg: 'bg-[#7C3AED] text-white',
+  },
+];
 
 export const StudentHomePage: React.FC<StudentHomePageProps> = ({
   profile,
@@ -41,8 +102,10 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
   lessons,
   files,
   notifications = [],
+  memory = null,
   onProfileUpdated,
   onNavigate,
+  onQuickReview,
   onOpenAddLesson,
   onOpenUploadFile,
 }) => {
@@ -121,6 +184,33 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
               {notifications[0].message}
             </p>
           </div>
+        </section>
+      )}
+
+      {/* Companion Memory Forgetting Alert Banner */}
+      {memory && memory.alerts.length > 0 && (
+        <section className="rafiqi-card p-4 sm:p-5 bg-gradient-to-l from-[#FFF8E1] to-white border-2 border-[#FFC107] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-[#FFC107] text-[#0F1B4C] flex items-center justify-center shrink-0">
+              <Brain className="w-6 h-6" />
+            </div>
+            <div>
+              <p className="text-xs font-extrabold text-[#7C3AED]">
+                تنبيه ذاكرة الرفيق
+              </p>
+              <p className="text-base font-extrabold text-[#0F1B4C] mt-0.5">
+                {memory.alerts[0].message}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onQuickReview(memory.alerts[0].lessonId)}
+            className="min-h-[44px] px-5 rounded-xl bg-[#0F1B4C] hover:bg-[#1E2BD6] text-white font-extrabold text-sm flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4 text-[#FFC107]" />
+            <span>مراجعة سريعة</span>
+          </button>
         </section>
       )}
 
@@ -300,6 +390,51 @@ export const StudentHomePage: React.FC<StudentHomePageProps> = ({
               <BookOpen className="w-9 h-9 text-[#1E2BD6]" />
             </div>
           </button>
+        </div>
+      </section>
+
+      {/* 6 New Smart Features Grid */}
+      <section aria-label="ميزات رفيقي الذكية" className="space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-xl sm:text-2xl font-extrabold text-[#0F1B4C]">
+            أدوات المذاكرة والتحديات الذكية
+          </h2>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {SMART_FEATURES.map((feat) => {
+            const Icon = feat.icon;
+            return (
+              <article
+                key={feat.page}
+                className="rafiqi-card p-5 flex flex-col justify-between gap-4 border border-white hover:border-[#1E2BD6]/25 transition-colors"
+              >
+                <div className="space-y-3">
+                  <div
+                    className={`w-12 h-12 rounded-2xl flex items-center justify-center shadow-sm ${feat.iconBg}`}
+                  >
+                    <Icon className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-extrabold text-[#0F1B4C]">
+                      {feat.title}
+                    </h3>
+                    <p className="text-sm text-[#0F1B4C]/75 mt-1 leading-relaxed">
+                      {feat.desc}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate(feat.page)}
+                  className="min-h-[44px] w-full px-4 rounded-xl rafiqi-btn-primary font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <span>جرب الآن</span>
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              </article>
+            );
+          })}
         </div>
       </section>
 

@@ -156,6 +156,57 @@ export interface StudentNotificationRecord {
   createdAt: string;
 }
 
+export interface StoredStudentMemoryLessonStat {
+  lessonId: string;
+  lessonTitle: string;
+  subject: string;
+  mistakesCount: number;
+  attemptsCount: number;
+  totalCorrect: number;
+  totalQuestions: number;
+  lastScoreLabel: string;
+  lastAttemptAt: string;
+  lastReviewedAt: string;
+}
+
+export interface StoredStudentMemory {
+  userId: string;
+  lastStudiedAt: string | null;
+  lessonStats: Record<string, StoredStudentMemoryLessonStat>;
+  updatedAt: string;
+}
+
+export interface StoredChallengeParticipant {
+  userId: string;
+  displayName: string;
+  joinedAt: string;
+  finishedAt?: string | null;
+  score?: number;
+  totalQuestions?: number;
+  accuracyPercent?: number;
+  elapsedMs?: number;
+}
+
+export interface StoredChallengeRoom {
+  code: string;
+  hostUserId: string;
+  hostName: string;
+  lessonTitle: string;
+  status: 'waiting' | 'active' | 'finished';
+  durationSec: number;
+  createdAt: string;
+  startedAt?: string | null;
+  endsAt?: string | null;
+  questions: Array<{
+    question: string;
+    difficulty: string;
+    options: string[];
+    correctIndex: number;
+    explanation: string;
+  }>;
+  participants: StoredChallengeParticipant[];
+}
+
 export interface PlatformStore {
   siteSettings: {
     freeTrialDays: number;
@@ -173,6 +224,8 @@ export interface PlatformStore {
   studentChats: StoredChatMessage[];
   studentQuizzes: StoredQuiz[];
   studentStudyPlans: StoredStudyPlan[];
+  studentMemories: Record<string, StoredStudentMemory>;
+  challengeRooms: Record<string, StoredChallengeRoom>;
 }
 
 export const DEFAULT_STORE: PlatformStore = {
@@ -192,6 +245,8 @@ export const DEFAULT_STORE: PlatformStore = {
   studentChats: [],
   studentQuizzes: [],
   studentStudyPlans: [],
+  studentMemories: {},
+  challengeRooms: {},
 };
 
 let memoryCache: PlatformStore | null = null;
@@ -222,6 +277,8 @@ export function normalizeStore(parsed: Partial<PlatformStore>): PlatformStore {
     studentStudyPlans: Array.isArray(parsed.studentStudyPlans)
       ? parsed.studentStudyPlans
       : [],
+    studentMemories: parsed.studentMemories || {},
+    challengeRooms: parsed.challengeRooms || {},
   };
 }
 

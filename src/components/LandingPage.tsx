@@ -11,9 +11,13 @@ import {
   MessageCircle,
   CheckCircle2,
   UserCheck,
-  Crown,
   ArrowLeft,
   Sparkles,
+  Radio,
+  Headphones,
+  Network,
+  Trophy,
+  Brain,
 } from 'lucide-react';
 import { logSubscriptionRequest } from '../services/apiService';
 import { RAFIQI_LOGO_URL, WHATSAPP_URL } from '../services/supabaseService';
@@ -104,6 +108,60 @@ const FEATURES: FeatureItem[] = [
     detailDesc:
       'حماية كاملة لبياناتك التعليمية: لا يمكن لأي طالب آخر أو حتى المالك أو نائبه مشاهدة محادثاتك أو ملفاتك أو دروسك.',
     icon: ShieldCheck,
+    accentBg: 'bg-[#7C3AED] text-white',
+  },
+  {
+    id: 'live-study',
+    title: 'رفيقي يذاكر معي Live',
+    shortDesc: 'يشرح الدرس مقطعاً مقطعاً ويسألك بعد كل جزء مع تبسيط تلقائي إذا أخطأت.',
+    detailDesc:
+      'جلسة مذاكرة تفاعلية حية: يشرح لك رفيقي الدرس بالتدريج، وإذا أخطأت في سؤال يعيد الشرح بطريقة أبسط ومثال جديد قبل الانتقال.',
+    icon: Radio,
+    accentBg: 'bg-[#1E2BD6] text-white',
+  },
+  {
+    id: 'podcast',
+    title: 'حوّل درسك لبودكاست',
+    shortDesc: 'حوار صوتي شيق بين معلم يسأل وطالب يجيب يمكنك سماعه والشاشة مغلقة.',
+    detailDesc:
+      'بضغطة زر يتحول أي درس لبودكاست تعليمي حواري مع مشغل صوتي وشريط تقدم يعمل حتى مع إغلاق شاشة الهاتف.',
+    icon: Headphones,
+    accentBg: 'bg-[#7C3AED] text-white',
+  },
+  {
+    id: 'oral-exam',
+    title: 'امتحان شفوي بالصوت',
+    shortDesc: 'يسألك الرفيق بصوته وتجيبه بالميكروفون ليصحح لك ويعطيك درجة من 10.',
+    detailDesc:
+      'تدرب على الاختبارات الشفوية عبر 5 أسئلة منطوقة: يخبرك رفيقي بالصحيح والخطأ في إجابتك ويمنحك درجتك النهائية من 10.',
+    icon: Mic,
+    accentBg: 'bg-[#FFC107] text-[#0F1B4C]',
+  },
+  {
+    id: 'mind-map',
+    title: 'خريطة ذهنية تلقائية',
+    shortDesc: 'تحوّل أي درس لشجرة مفاهيم تفاعلية بفروع رئيسية وفرعية قابلة للتوسيع.',
+    detailDesc:
+      'عنوان الدرس في المنتصف وحوله الفروع الرئيسية والصغيرة؛ اضغط على أي فرع ليتوسع ويعرض شرحه فوراً.',
+    icon: Network,
+    accentBg: 'bg-[#1E2BD6] text-white',
+  },
+  {
+    id: 'challenge',
+    title: 'تحدي الأصدقاء',
+    shortDesc: 'أنشئ غرفة بكود ونافس أصدقاءك في اختبار موحد لمدة 5 دقائق ولوحة ترتيب.',
+    detailDesc:
+      'أرسل كود الغرفة لأصحابك لتدخلوا جميعاً في نفس الوقت وتتنافسوا على المراكز الثلاثة الأولى حسب الدقة والسرعة.',
+    icon: Trophy,
+    accentBg: 'bg-[#FFC107] text-[#0F1B4C]',
+  },
+  {
+    id: 'memory',
+    title: 'ذاكرة الرفيق',
+    shortDesc: 'يحفظ نقاط ضعفك ودروسك الصعبة وينبهك قبل نسيان أي درس لتراجعه.',
+    detailDesc:
+      'ذاكرة ذكية تتابع المواد التي تحتاج تقوية وآخر مرة ذاكرت فيها وتنبهك بموعد المراجعة السريعة قبل النسيان.',
+    icon: Brain,
     accentBg: 'bg-[#7C3AED] text-white',
   },
 ];
@@ -236,24 +294,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </a>
           </nav>
 
-          {/* Zone 3: Two Interactive Portals [ دخول الطالب ] and [ دخول المالك ] */}
+          {/* Zone 3: Student Portal Only in Top Bar (Owner login stays in footer only) */}
           <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => onOpenStudentAuth('login')}
-              className="min-h-[44px] px-3.5 sm:px-5 rounded-xl rafiqi-btn-primary font-extrabold text-sm sm:text-base flex items-center gap-1.5 whitespace-nowrap shadow-sm cursor-pointer"
+              className="min-h-[44px] px-4 sm:px-6 rounded-xl rafiqi-btn-primary font-extrabold text-sm sm:text-base flex items-center gap-1.5 whitespace-nowrap shadow-sm cursor-pointer"
             >
               <UserCheck className="w-4 h-4 shrink-0" />
               <span>دخول الطالب</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenOwnerAuth}
-              className="min-h-[44px] px-3.5 sm:px-5 rounded-xl rafiqi-btn-gold font-extrabold text-sm sm:text-base flex items-center gap-1.5 whitespace-nowrap shadow-sm cursor-pointer"
-            >
-              <Crown className="w-4 h-4 shrink-0" />
-              <span>دخول المالك</span>
             </button>
           </div>
         </div>
@@ -332,9 +381,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               const Icon = feat.icon;
               const isSelected = feat.id === activeFeature.id;
               return (
-                <button
+                <div
                   key={feat.id}
-                  type="button"
                   onClick={() => setActiveFeatureId(feat.id)}
                   className={`rafiqi-card p-6 text-right transition-all cursor-pointer flex flex-col justify-between gap-4 border-2 ${
                     isSelected
@@ -342,22 +390,33 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       : 'border-white hover:border-[#7C3AED]/40'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-3">
                     <div
                       className={`w-13 h-13 rounded-2xl flex items-center justify-center shrink-0 shadow-sm ${feat.accentBg}`}
                     >
                       <Icon className="w-7 h-7" />
                     </div>
+                    <div>
+                      <h3 className="text-xl font-extrabold text-[#0F1B4C]">
+                        {feat.title}
+                      </h3>
+                      <p className="text-sm sm:text-base text-[#0F1B4C]/75 mt-1.5 leading-relaxed">
+                        {feat.shortDesc}
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h3 className="text-xl font-extrabold text-[#0F1B4C]">
-                      {feat.title}
-                    </h3>
-                    <p className="text-sm sm:text-base text-[#0F1B4C]/75 mt-1.5 leading-relaxed">
-                      {feat.shortDesc}
-                    </p>
-                  </div>
-                </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenStudentAuth('signup');
+                    }}
+                    className="min-h-[44px] w-full px-4 rounded-xl bg-[#1E2BD6]/10 hover:bg-[#1E2BD6] text-[#1E2BD6] hover:text-white font-extrabold text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <span>جرب الآن</span>
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                </div>
               );
             })}
           </div>

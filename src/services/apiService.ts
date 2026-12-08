@@ -2,15 +2,24 @@ import { supabase } from '../lib/supabase';
 import { readAuthSession } from './sessionStorage';
 import type {
   ChatMessage,
+  ChallengeRoom,
   DeputyEntry,
   Flashcard,
   Lesson,
+  LiveStudyEvalResult,
+  LiveStudySegment,
+  MindMapData,
   MyBot,
+  OralExamGradeResult,
+  OralExamQuestion,
   OwnerDashboardData,
+  PodcastData,
+  QuickReviewData,
   QuizQuestion,
   QuizRecord,
   StudentDirectoryEntry,
   StudentFile,
+  StudentMemoryData,
   StudentNotification,
   StudentProfile,
   StudyPlanDay,
@@ -181,6 +190,7 @@ export async function fetchStudentBootstrap(): Promise<{
   files: StudentFile[];
   quizzes: QuizRecord[];
   plans: StudyPlanRecord[];
+  memory: StudentMemoryData;
   studentMeta: StudentDirectoryEntry | null;
   notifications: StudentNotification[];
 }> {
@@ -465,3 +475,130 @@ export async function synthesizeSpeech(payload: {
 }): Promise<{ audioBase64: string; mimeType: string }> {
   return postJson('/api/tts', payload);
 }
+
+// --- 1. Live Study ("رفيقي يذاكر معي Live") ---
+
+export async function prepareLiveStudy(payload: {
+  lesson: Lesson;
+  relatedFiles: StudentFile[];
+}): Promise<{ segments: LiveStudySegment[] }> {
+  return postJson('/api/live-study/prepare', payload);
+}
+
+export async function evaluateLiveStudy(payload: {
+  segmentTitle: string;
+  explanation: string;
+  question: string;
+  expectedAnswer: string;
+  studentAnswer: string;
+}): Promise<LiveStudyEvalResult> {
+  return postJson('/api/live-study/evaluate', payload);
+}
+
+export async function completeLiveStudy(payload: {
+  lessonId?: string | null;
+  lessonTitle: string;
+  correctCount: number;
+  totalCount: number;
+}): Promise<{ memory: StudentMemoryData }> {
+  return postJson('/api/live-study/complete', payload);
+}
+
+// --- 2. Lesson to Podcast ("حوّل درسك لبودكاست") ---
+
+export async function generateLessonPodcast(payload: {
+  lesson: Lesson;
+  relatedFiles: StudentFile[];
+}): Promise<PodcastData> {
+  return postJson('/api/podcast/generate', payload);
+}
+
+// --- 3. Oral Voice Exam ("امتحان شفوي بالصوت") ---
+
+export async function generateOralExamQuestions(payload: {
+  lesson: Lesson;
+  relatedFiles: StudentFile[];
+}): Promise<{ questions: OralExamQuestion[] }> {
+  return postJson('/api/oral-exam/questions', payload);
+}
+
+export async function gradeOralExamAnswer(payload: {
+  question: string;
+  modelAnswer: string;
+  keyPoints: string[];
+  studentSpokenAnswer: string;
+}): Promise<OralExamGradeResult> {
+  return postJson('/api/oral-exam/grade', payload);
+}
+
+export async function completeOralExam(payload: {
+  lessonId?: string | null;
+  lessonTitle: string;
+  scoreOutOfTen: number;
+}): Promise<{ memory: StudentMemoryData }> {
+  return postJson('/api/oral-exam/complete', payload);
+}
+
+// --- 4. Automatic Mind Map ("خريطة ذهنية تلقائية") ---
+
+export async function generateLessonMindMap(payload: {
+  lesson: Lesson;
+  relatedFiles: StudentFile[];
+}): Promise<MindMapData> {
+  return postJson('/api/mind-map/generate', payload);
+}
+
+// --- 5. Friends Challenge ("تحدي الأصدقاء") ---
+
+export async function createChallengeRoom(payload: {
+  lesson?: Lesson | null;
+  topic?: string;
+  displayName?: string;
+}): Promise<{ room: ChallengeRoom }> {
+  return postJson('/api/challenges/create', payload);
+}
+
+export async function joinChallengeRoom(payload: {
+  code: string;
+  displayName?: string;
+}): Promise<{ room: ChallengeRoom }> {
+  return postJson('/api/challenges/join', payload);
+}
+
+export async function fetchChallengeRoom(
+  code: string
+): Promise<{ room: ChallengeRoom }> {
+  return authRequest(`/api/challenges/${encodeURIComponent(code)}`, 'GET');
+}
+
+export async function startChallengeRoom(
+  code: string
+): Promise<{ room: ChallengeRoom }> {
+  return postJson(`/api/challenges/${encodeURIComponent(code)}/start`, {});
+}
+
+export async function submitChallengeAnswers(
+  code: string,
+  answers: Record<string, number>
+): Promise<{ room: ChallengeRoom }> {
+  return postJson(`/api/challenges/${encodeURIComponent(code)}/submit`, {
+    answers,
+  });
+}
+
+// --- 6. Companion Memory ("ذاكرة الرفيق") ---
+
+export async function fetchStudentMemory(): Promise<{
+  memory: StudentMemoryData;
+}> {
+  return authRequest('/api/memory', 'GET');
+}
+
+export async function generateQuickReview(payload: {
+  lessonId?: string;
+  lessonTitle?: string;
+  lessonContent?: string;
+}): Promise<{ review: QuickReviewData; memory: StudentMemoryData }> {
+  return postJson('/api/memory/quick-review', payload);
+}
+

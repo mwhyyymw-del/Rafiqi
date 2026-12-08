@@ -4,7 +4,13 @@ export type PageId =
   | 'lessons'
   | 'quiz'
   | 'study-plan'
-  | 'settings';
+  | 'settings'
+  | 'live-study'
+  | 'podcast'
+  | 'oral-exam'
+  | 'mind-map'
+  | 'challenge'
+  | 'memory';
 
 export type AppView =
   | 'landing'
@@ -158,3 +164,129 @@ export interface OwnerDashboardData {
   notifications: StudentNotification[];
   deputies: DeputyEntry[];
 }
+
+export interface LiveStudySegment {
+  id: string;
+  title: string;
+  explanation: string;
+  question: string;
+  expectedAnswer: string;
+  hint: string;
+}
+
+export interface LiveStudyEvalResult {
+  isCorrect: boolean;
+  feedback: string;
+  simplerExplanation: string;
+  newExample: string;
+}
+
+export interface PodcastTurn {
+  speaker: 'المعلم' | 'الطالب';
+  text: string;
+}
+
+export interface PodcastData {
+  title: string;
+  turns: PodcastTurn[];
+  audioBase64?: string | null;
+  mimeType?: string | null;
+  estimatedDurationSec: number;
+}
+
+export interface OralExamQuestion {
+  question: string;
+  modelAnswer: string;
+  keyPoints: string[];
+}
+
+export interface OralExamGradeResult {
+  scoreOutOfTwo: number;
+  whatWasRight: string;
+  whatWasWrong: string;
+  spokenFeedback: string;
+}
+
+export interface MindMapSubBranch {
+  id: string;
+  title: string;
+  explanation: string;
+}
+
+export interface MindMapBranch {
+  id: string;
+  title: string;
+  explanation: string;
+  children: MindMapSubBranch[];
+}
+
+export interface MindMapData {
+  centerTitle: string;
+  centerSummary: string;
+  branches: MindMapBranch[];
+}
+
+export interface ChallengeParticipant {
+  userId: string;
+  displayName: string;
+  joinedAt: string;
+  finishedAt?: string | null;
+  score?: number;
+  totalQuestions?: number;
+  accuracyPercent?: number;
+  elapsedMs?: number;
+}
+
+export interface ChallengeRoom {
+  code: string;
+  hostUserId: string;
+  hostName: string;
+  lessonTitle: string;
+  status: 'waiting' | 'active' | 'finished';
+  durationSec: number;
+  createdAt: string;
+  startedAt?: string | null;
+  endsAt?: string | null;
+  questions: QuizQuestion[];
+  participants: ChallengeParticipant[];
+}
+
+export interface MemoryWeakSubject {
+  subject: string;
+  accuracyPercent: number;
+  mistakesCount: number;
+  attemptsCount: number;
+}
+
+export interface MemoryMistakeLesson {
+  lessonId: string;
+  lessonTitle: string;
+  mistakesCount: number;
+  attemptsCount: number;
+  lastScoreLabel: string;
+  lastAttemptAt: string;
+}
+
+export interface MemoryForgettingAlert {
+  lessonId: string;
+  lessonTitle: string;
+  daysUntilForget: number;
+  daysSinceReview: number;
+  message: string;
+}
+
+export interface StudentMemoryData {
+  lastStudiedAt: string | null;
+  weakSubjects: MemoryWeakSubject[];
+  mistakeLessons: MemoryMistakeLesson[];
+  alerts: MemoryForgettingAlert[];
+}
+
+export interface QuickReviewData {
+  lessonTitle: string;
+  keyPoints: string[];
+  quickCheckQuestion: string;
+  quickCheckAnswer: string;
+  encouragement: string;
+}
+

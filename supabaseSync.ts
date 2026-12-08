@@ -6,10 +6,12 @@ import type {
   OwnerRecord,
   PlatformStore,
   StoredBot,
+  StoredChallengeRoom,
   StoredChatMessage,
   StoredFile,
   StoredLesson,
   StoredQuiz,
+  StoredStudentMemory,
   StoredStudentProfile,
   StoredStudyPlan,
   StudentDirectoryRecord,
@@ -579,26 +581,48 @@ export async function hydrateStoreFromSupabase(
     }
 
     if (!plansRes.error && Array.isArray(plansRes.data)) {
-      merged.studentStudyPlans = (plansRes.data as RawRow[]).map(
-        (r): StoredStudyPlan => {
-          const pd = r.plan_data as
-            | { summaryNote?: string; days?: StoredStudyPlan['days'] }
-            | StoredStudyPlan['days']
-            | undefined;
-          return {
-            id: s(r.id),
-            userId: s(r.user_id),
-            summaryNote: s(
-              r.summary_note,
-              !Array.isArray(pd) ? pd?.summaryNote || '' : ''
-            ),
-            days: Array.isArray(pd) ? pd : pd?.days || [],
-            createdAt: s(r.created_at, new Date().toISOString()),
-          };
+      const realPlans: StoredStudyPlan[] = [];
+      for (const r of plansRes.data as RawRow[]) {
+        const note = s(r.summary_note);
+        const pd = r.plan_data as
+          | {
+              summaryNote?: string;
+              days?: StoredStudyPlan['days'];
+              memory?: StoredStudentMemory;
+              room?: StoredChallengeRoom;
+            }
+          | StoredStudyPlan['days']
+          | undefined;
+
+        if (note.startsWith('__COMPANION_MEMORY__:')) {
+          if (!Array.isArray(pd) && pd?.memory?.userId) {
+            merged.studentMemories[pd.memory.userId] = pd.memory;
+          }
+          continue;
         }
-      );
+        if (note.startsWith('__CHALLENGE_ROOM__:')) {
+          if (!Array.isArray(pd) && pd?.room?.code) {
+            merged.challengeRooms[pd.room.code] = pd.room;
+          }
+          continue;
+        }
+
+        realPlans.push({
+          id: s(r.id),
+          userId: s(r.user_id),
+          summaryNote: s(
+            r.summary_note,
+            !Array.isArray(pd) ? pd?.summaryNote || '' : ''
+          ),
+          days: Array.isArray(pd) ? pd : pd?.days || [],
+          createdAt: s(r.created_at, new Date().toISOString()),
+        });
+      }
+      merged.studentStudyPlans = realPlans;
     } else {
       merged.studentStudyPlans = local.studentStudyPlans;
+      merged.studentMemories = local.studentMemories;
+      merged.challengeRooms = local.challengeRooms;
     }
 
     if (!subsRes.error && Array.isArray(subsRes.data)) {
@@ -1137,4 +1161,66 @@ export async function syncNotification(
     message: note.message,
     created_at: note.createdAt,
   });
+}
+
+function deterministicUuid(seed: string): string {
+  const hex = crypto.createHash('sha256').update(seed).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+export async function syncStudentMemory(
+  memory: StoredStudentMemory
+): Promise<void> {
+  const client = getSupabaseAdmin();
+  if (!client) return;
+  try {
+    await adaptiveUpsert(client, 'study_plan', {
+      id: deterministicUuid(`__COMPANION_MEMORY__:${memory.userId}`),
+      user_id: memory.userId,
+      summary_note: `__COMPANION_MEMORY__:${memory.userId}`,
+      plan_data: { memory },
+      created_at: memory.updatedAt || new Date().toISOString(),
+    });
+  } catch (err) {
+    console.warn('Companion memory cloud sync notice:', err);
+  }
+}
+
+export async function syncChallengeRoom(
+  room: StoredChallengeRoom
+): Promise<void> {
+  const client = getSupabaseAdmin();
+  if (!client) return;
+  try {
+    await adaptiveUpsert(client, 'study_plan', {
+      id: deterministicUuid(`__CHALLENGE_ROOM__:${room.code}`),
+      user_id: room.hostUserId,
+      summary_note: `__CHALLENGE_ROOM__:${room.code}`,
+      plan_data: { room },
+      created_at: room.createdAt,
+    });
+  } catch (err) {
+    console.warn('Challenge room cloud sync notice:', err);
+  }
+}
+
+export async function fetchChallengeRoomFromSupabase(
+  code: string
+): Promise<StoredChallengeRoom | null> {
+  const client = getSupabaseAdmin();
+  if (!client) return null;
+  try {
+    const cleanCode = code.trim().toUpperCase();
+    const rowId = deterministicUuid(`__CHALLENGE_ROOM__:${cleanCode}`);
+    const { data, error } = await client
+      .from('study_plan')
+      .select('plan_data')
+      .eq('id', rowId)
+      .limit(1);
+    if (error || !data?.length) return null;
+    const pd = data[0]?.plan_data as { room?: StoredChallengeRoom } | undefined;
+    return pd?.room || null;
+  } catch {
+    return null;
+  }
 }

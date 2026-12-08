@@ -25,6 +25,7 @@ import type {
   QuizRecord,
   StudentDirectoryEntry,
   StudentFile,
+  StudentMemoryData,
   StudentNotification,
   StudentProfile,
   StudyPlanRecord,
@@ -40,6 +41,12 @@ import { LessonsPage } from './components/LessonsPage';
 import { QuizPage } from './components/QuizPage';
 import { StudyPlanPage } from './components/StudyPlanPage';
 import { StudentSettingsPage } from './components/StudentSettingsPage';
+import { LiveStudyPage } from './components/LiveStudyPage';
+import { PodcastPage } from './components/PodcastPage';
+import { OralExamPage } from './components/OralExamPage';
+import { MindMapPage } from './components/MindMapPage';
+import { ChallengePage } from './components/ChallengePage';
+import { MemoryPage } from './components/MemoryPage';
 import { AddLessonModal } from './components/AddLessonModal';
 import { UploadFileModal } from './components/UploadFileModal';
 
@@ -100,6 +107,14 @@ export default function App() {
   const [studentNotifications, setStudentNotifications] = useState<
     StudentNotification[]
   >([]);
+  const [studentMemory, setStudentMemory] = useState<StudentMemoryData | null>(
+    null
+  );
+  const [quickReviewLessonId, setQuickReviewLessonId] = useState<string | null>(
+    null
+  );
+  const [podcastAutoGen, setPodcastAutoGen] = useState(false);
+  const [mindMapAutoGen, setMindMapAutoGen] = useState(false);
   const [suspendedError, setSuspendedError] = useState('');
   const [loadingUserData, setLoadingUserData] = useState<boolean>(
     () =>
@@ -132,6 +147,7 @@ export default function App() {
       setFiles(boot.files);
       setQuizzes(boot.quizzes);
       setPlans(boot.plans);
+      setStudentMemory(boot.memory || null);
       setStudentMeta(boot.studentMeta);
       setStudentNotifications(boot.notifications);
       if (boot.lessons.length > 0) {
@@ -176,6 +192,10 @@ export default function App() {
     setPlans([]);
     setStudentMeta(null);
     setStudentNotifications([]);
+    setStudentMemory(null);
+    setQuickReviewLessonId(null);
+    setPodcastAutoGen(false);
+    setMindMapAutoGen(false);
     setSuspendedError('');
     setSelectedLessonId(null);
     setCurrentPage('home');
@@ -211,8 +231,19 @@ export default function App() {
   const handleNavigate = (page: PageId, lessonId?: string) => {
     if (lessonId) {
       setSelectedLessonId(lessonId);
+      if (page === 'podcast') {
+        setPodcastAutoGen(true);
+      } else if (page === 'mind-map') {
+        setMindMapAutoGen(true);
+      }
     }
     setCurrentPage(page);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleQuickReviewFromHome = (lessonId: string) => {
+    setQuickReviewLessonId(lessonId);
+    setCurrentPage('memory');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -399,6 +430,18 @@ export default function App() {
       />
 
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-6">
+        {currentPage !== 'home' && (
+          <div className="mb-4">
+            <button
+              type="button"
+              onClick={() => handleNavigate('home')}
+              className="min-h-[44px] px-5 rounded-xl bg-white hover:bg-[#E6F2FA] text-[#0F1B4C] border border-[#0F1B4C]/15 font-extrabold text-sm sm:text-base inline-flex items-center gap-2 shadow-sm transition-colors cursor-pointer"
+            >
+              <span>← رجوع</span>
+            </button>
+          </div>
+        )}
+
         {currentPage === 'home' && (
           <StudentHomePage
             profile={profile}
@@ -406,8 +449,10 @@ export default function App() {
             lessons={lessons}
             files={files}
             notifications={studentNotifications}
+            memory={studentMemory}
             onProfileUpdated={handleStudentProfileUpdated}
             onNavigate={handleNavigate}
+            onQuickReview={handleQuickReviewFromHome}
             onOpenAddLesson={() => setShowAddLesson(true)}
             onOpenUploadFile={() => setShowUploadFile(true)}
           />
@@ -457,6 +502,70 @@ export default function App() {
             plans={plans}
             onPlansChanged={setPlans}
             onOpenAddLesson={() => setShowAddLesson(true)}
+          />
+        )}
+
+        {currentPage === 'live-study' && (
+          <LiveStudyPage
+            lessons={lessons}
+            files={files}
+            selectedLessonId={selectedLessonId}
+            onSelectLesson={setSelectedLessonId}
+            onOpenAddLesson={() => setShowAddLesson(true)}
+            onMemoryUpdated={setStudentMemory}
+          />
+        )}
+
+        {currentPage === 'podcast' && (
+          <PodcastPage
+            lessons={lessons}
+            files={files}
+            selectedLessonId={selectedLessonId}
+            autoGenerate={podcastAutoGen}
+            onAutoGenerateConsumed={() => setPodcastAutoGen(false)}
+            onSelectLesson={setSelectedLessonId}
+            onOpenAddLesson={() => setShowAddLesson(true)}
+          />
+        )}
+
+        {currentPage === 'oral-exam' && (
+          <OralExamPage
+            lessons={lessons}
+            files={files}
+            selectedLessonId={selectedLessonId}
+            onSelectLesson={setSelectedLessonId}
+            onOpenAddLesson={() => setShowAddLesson(true)}
+            onMemoryUpdated={setStudentMemory}
+          />
+        )}
+
+        {currentPage === 'mind-map' && (
+          <MindMapPage
+            lessons={lessons}
+            files={files}
+            selectedLessonId={selectedLessonId}
+            autoGenerate={mindMapAutoGen}
+            onAutoGenerateConsumed={() => setMindMapAutoGen(false)}
+            onSelectLesson={setSelectedLessonId}
+            onOpenAddLesson={() => setShowAddLesson(true)}
+          />
+        )}
+
+        {currentPage === 'challenge' && (
+          <ChallengePage
+            userId={studentUserId}
+            studentName={profile.fullName}
+            lessons={lessons}
+          />
+        )}
+
+        {currentPage === 'memory' && (
+          <MemoryPage
+            lessons={lessons}
+            memory={studentMemory}
+            quickReviewLessonId={quickReviewLessonId}
+            onQuickReviewConsumed={() => setQuickReviewLessonId(null)}
+            onMemoryUpdated={setStudentMemory}
           />
         )}
 
