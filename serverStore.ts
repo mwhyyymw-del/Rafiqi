@@ -280,34 +280,22 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   return crypto.timingSafeEqual(keyBuf, derivedBuf);
 }
 
+const STATIC_SESSION_SEED =
+  'rafiqi-aikffvwrkwbsmgtssjwy-permanent-session-secret-v1';
+
 function getSessionSecret(): string {
-  if (process.env.OWNER_SESSION_SECRET) {
-    return process.env.OWNER_SESSION_SECRET;
+  const explicitSecret = (process.env.OWNER_SESSION_SECRET || '').trim();
+  if (explicitSecret) {
+    return explicitSecret;
   }
-  const serverEntropy =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.GEMINI_API_KEY ||
-    process.env.VERCEL_DEPLOYMENT_ID ||
-    process.env.VERCEL_GIT_COMMIT_SHA;
-  if (serverEntropy) {
-    return crypto
-      .createHmac('sha256', 'rafiqi-serverless-session-key')
-      .update(serverEntropy)
-      .digest('hex');
-  }
-  const secretFilePath = `${STORE_PATH}.secret`;
-  try {
-    ensureStoreDir();
-    if (fs.existsSync(secretFilePath)) {
-      const saved = fs.readFileSync(secretFilePath, 'utf8').trim();
-      if (saved.length >= 32) return saved;
-    }
-    const generated = crypto.randomBytes(32).toString('hex');
-    fs.writeFileSync(secretFilePath, generated, 'utf8');
-    return generated;
-  } catch {
-    return crypto.randomBytes(32).toString('hex');
-  }
+  const stableEntropy =
+    (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim() ||
+    (process.env.GEMINI_API_KEY || '').trim() ||
+    STATIC_SESSION_SEED;
+  return crypto
+    .createHmac('sha256', STATIC_SESSION_SEED)
+    .update(stableEntropy)
+    .digest('hex');
 }
 
 const SESSION_SECRET = getSessionSecret();

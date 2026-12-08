@@ -37,13 +37,19 @@ import {
   syncStudentAndBot,
   syncStudyPlan,
   syncSubscriptionRequest,
+  verifyStudentInSupabase,
 } from './supabaseSync.ts';
 
-const SUPABASE_URL =
-  process.env.VITE_SUPABASE_URL || 'https://aikffvwrkwbsmgtssjwy.supabase.co';
-const SUPABASE_ANON_KEY =
+const SUPABASE_URL = (
+  process.env.SUPABASE_URL ||
+  process.env.VITE_SUPABASE_URL ||
+  'https://aikffvwrkwbsmgtssjwy.supabase.co'
+).trim();
+const SUPABASE_ANON_KEY = (
+  process.env.SUPABASE_ANON_KEY ||
   process.env.VITE_SUPABASE_ANON_KEY ||
-  'sb_publishable_NIObMzIX5_aHEGD-d3yBYg_JHHnReQi';
+  'sb_publishable_NIObMzIX5_aHEGD-d3yBYg_JHHnReQi'
+).trim();
 
 const DEFAULT_AVATAR_URL =
   '/src/assets/images/student_avatar_default_1796600283256.jpg';
@@ -104,7 +110,10 @@ async function safeCloudSync(task: () => Promise<void>): Promise<void> {
   try {
     await task();
   } catch (err) {
-    console.warn('Cloud sync warning:', err);
+    console.error('Supabase cloud sync error:', err);
+    throw err instanceof Error
+      ? err
+      : new Error('تعذر الحفظ في قاعدة البيانات (Supabase).');
   }
 }
 
@@ -135,20 +144,26 @@ async function requireAuth(
     if (studentToken) {
       let matched = store.students.find((s) => s.id === studentToken.studentId);
       if (!matched) {
-        // Hydrate verified student session on cold serverless lambda when cloud DB is disabled
-        matched = {
-          id: studentToken.studentId,
-          username: studentToken.username,
-          email: studentToken.email,
-          age: 18,
-          status: 'trial',
-          planName: `تجربة مجانية (${store.siteSettings.freeTrialDays} أيام)`,
-          expiresAt: addDaysIso(store.siteSettings.freeTrialDays),
-          createdAt: new Date().toISOString(),
-        };
-        store.students.unshift(matched);
-        ensureProfileAndBotInStore(store, matched);
-        saveStore(store);
+        // Check Supabase directly; NEVER create an empty fallback student in /tmp
+        const cloudRecord = await verifyStudentInSupabase(
+          studentToken.studentId
+        );
+        if (cloudRecord) {
+          matched = cloudRecord.student;
+          store.students.unshift(matched);
+          store.studentProfiles[matched.id] = cloudRecord.profile;
+          if (cloudRecord.bot) {
+            store.studentBots[matched.id] = cloudRecord.bot;
+          }
+          saveStore(store);
+        }
+      }
+      if (!matched) {
+        res.status(401).json({
+          error:
+            'حساب الطالب غير موجود في قاعدة البيانات (Supabase). يرجى تسجيل الدخول أو إنشاء حساب جديد.',
+        });
+        return;
       }
       if (matched.status === 'suspended') {
         res.status(403).json({
@@ -192,8 +207,12 @@ async function requireAuth(
       matchedStudent?.username || data.user.email?.split('@')[0] || 'طالب';
     next();
   } catch (err) {
-    console.error('Auth verification error:', err);
-    res.status(401).json({ error: 'تعذر التحقق من هوية الطالب.' });
+    console.error('Auth / Supabase verification error:', err);
+    const message =
+      err instanceof Error
+        ? err.message
+        : 'تعذر التحقق من هوية الطالب في قاعدة البيانات.';
+    res.status(503).json({ error: message });
   }
 }
 
@@ -415,6 +434,14 @@ export function createExpressApiApp(): Express {
   const app = express();
   app.use(express.json({ limit: '15mb' }));
 
+  const handleAsync =
+    <Req extends Request = Request>(
+      fn: (req: Req, res: Response, next: NextFunction) => Promise<void>
+    ) =>
+    (req: Request, res: Response, next: NextFunction) => {
+      Promise.resolve(fn(req as Req, res, next)).catch(next);
+    };
+
   // Origin-allowlisted CORS for https://rafiqi-six.vercel.app and local dev
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
     const origin = req.headers.origin;
@@ -453,17 +480,30 @@ export function createExpressApiApp(): Express {
   });
 
   // Hydrate store from Supabase on cold starts and cross-lambda auth/admin/bootstrap requests
-  app.use('/api', async (req: Request, _res: Response, next: NextFunction) => {
-    const forceFresh =
-      req.path === '/site-settings' ||
-      req.path === '/student-data/bootstrap' ||
-      req.path.startsWith('/students/') ||
-      req.path.startsWith('/owner/') ||
-      req.method === 'PUT' ||
-      req.method === 'PATCH' ||
-      req.method === 'DELETE';
-    await hydrateStoreFromSupabase(forceFresh);
-    next();
+  app.use('/api', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const forceFresh =
+        req.path === '/site-settings' ||
+        req.path === '/student-data/bootstrap' ||
+        req.path.startsWith('/students/') ||
+        req.path.startsWith('/owner/') ||
+        req.method === 'PUT' ||
+        req.method === 'PATCH' ||
+        req.method === 'DELETE';
+      await hydrateStoreFromSupabase(forceFresh);
+      next();
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'فشل الاتصال بقاعدة البيانات (Supabase).';
+      console.error('Supabase hydration error:', message);
+      if (req.path === '/site-settings') {
+        next();
+        return;
+      }
+      res.status(503).json({ error: message });
+    }
   });
 
   // Public Site Settings (reads freeTrialDays for the Landing Page badge)
@@ -478,7 +518,7 @@ export function createExpressApiApp(): Express {
   // Public Subscription Request Logger (triggered when clicking "اشترك عبر واتساب")
   app.post(
     '/api/subscription-requests',
-    async (req: Request, res: Response) => {
+    handleAsync(async (req: Request, res: Response) => {
       const { studentName, contactInfo, planName, priceLabel } = req.body as {
         studentName?: string;
         contactInfo?: string;
@@ -501,207 +541,231 @@ export function createExpressApiApp(): Express {
         status: 'pending' as const,
         createdAt: new Date().toISOString(),
       };
+      await safeCloudSync(() => syncSubscriptionRequest(record));
       store.subscriptionRequests.unshift(record);
       saveStore(store);
-      await safeCloudSync(() => syncSubscriptionRequest(record));
 
       res.json({ request: record });
-    }
+    })
   );
 
   // ---------------- STUDENT INSTANT GMAIL REGISTRATION & LOGIN (NO EMAIL CONFIRMATION) ----------------
 
-  app.post('/api/students/register', async (req: Request, res: Response) => {
-    const { username, gmail, age, password, confirmPassword } = req.body as {
-      username?: string;
-      gmail?: string;
-      age?: number;
-      password?: string;
-      confirmPassword?: string;
-    };
+  app.post(
+    '/api/students/register',
+    handleAsync(async (req: Request, res: Response) => {
+      const { username, gmail, age, password, confirmPassword } = req.body as {
+        username?: string;
+        gmail?: string;
+        age?: number;
+        password?: string;
+        confirmPassword?: string;
+      };
 
-    const cleanUsername = (username || '').trim();
-    const cleanGmail = (gmail || '').trim().toLowerCase();
-    const numAge = Number(age);
+      const cleanUsername = (username || '').trim();
+      const cleanGmail = (gmail || '').trim().toLowerCase();
+      const numAge = Number(age);
 
-    if (!cleanUsername || cleanUsername.length < 2) {
-      res.status(400).json({ error: 'يرجى إدخال اسم مستخدم صحيح.' });
-      return;
-    }
-    if (!isValidGmail(cleanGmail)) {
-      res.status(400).json({
-        error: 'يُسمح بحسابات الجيميل فقط (يجب أن ينتهي بـ @gmail.com).',
-      });
-      return;
-    }
-    if (!Number.isFinite(numAge) || numAge < 6 || numAge > 99) {
-      res.status(400).json({ error: 'يرجى إدخال عمر صحيح بين 6 و 99 سنة.' });
-      return;
-    }
-    if (!password || password.length < 6) {
-      res
-        .status(400)
-        .json({ error: 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.' });
-      return;
-    }
-    if (password !== confirmPassword) {
-      res.status(400).json({ error: 'كلمتا المرور غير متطابقتين.' });
-      return;
-    }
+      if (!cleanUsername || cleanUsername.length < 2) {
+        res.status(400).json({ error: 'يرجى إدخال اسم مستخدم صحيح.' });
+        return;
+      }
+      if (!isValidGmail(cleanGmail)) {
+        res.status(400).json({
+          error: 'يُسمح بحسابات الجيميل فقط (يجب أن ينتهي بـ @gmail.com).',
+        });
+        return;
+      }
+      if (!Number.isFinite(numAge) || numAge < 6 || numAge > 99) {
+        res.status(400).json({ error: 'يرجى إدخال عمر صحيح بين 6 و 99 سنة.' });
+        return;
+      }
+      if (!password || password.length < 6) {
+        res
+          .status(400)
+          .json({ error: 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.' });
+        return;
+      }
+      if (password !== confirmPassword) {
+        res.status(400).json({ error: 'كلمتا المرور غير متطابقتين.' });
+        return;
+      }
 
-    const store = loadStore();
-    const duplicate = store.students.find(
-      (s) =>
-        s.email.toLowerCase() === cleanGmail ||
-        s.username.toLowerCase() === cleanUsername.toLowerCase()
-    );
-    if (duplicate) {
-      res.status(409).json({
-        error:
-          duplicate.email.toLowerCase() === cleanGmail
-            ? 'حساب الجيميل هذا مسجل مسبقاً. يمكنك تسجيل الدخول مباشرة.'
-            : 'اسم المستخدم هذا مستخدم بالفعل. اختر اسماً آخر.',
-      });
-      return;
-    }
+      const store = loadStore();
+      const duplicate = store.students.find(
+        (s) =>
+          s.email.toLowerCase() === cleanGmail ||
+          s.username.toLowerCase() === cleanUsername.toLowerCase()
+      );
+      if (duplicate) {
+        res.status(409).json({
+          error:
+            duplicate.email.toLowerCase() === cleanGmail
+              ? 'حساب الجيميل هذا مسجل مسبقاً. يمكنك تسجيل الدخول مباشرة.'
+              : 'اسم المستخدم هذا مستخدم بالفعل. اختر اسماً آخر.',
+        });
+        return;
+      }
 
-    const trialDays = store.siteSettings.freeTrialDays;
-    const studentId = crypto.randomUUID();
-    const newStudent: StudentDirectoryRecord = {
-      id: studentId,
-      username: cleanUsername,
-      email: cleanGmail,
-      age: numAge,
-      passwordHash: hashPassword(password),
-      status: 'trial',
-      planName: `تجربة مجانية (${trialDays} أيام)`,
-      expiresAt: addDaysIso(trialDays),
-      createdAt: new Date().toISOString(),
-    };
+      const trialDays = store.siteSettings.freeTrialDays;
+      const studentId = crypto.randomUUID();
+      const newStudent: StudentDirectoryRecord = {
+        id: studentId,
+        username: cleanUsername,
+        email: cleanGmail,
+        age: numAge,
+        passwordHash: hashPassword(password),
+        status: 'trial',
+        planName: `تجربة مجانية (${trialDays} أيام)`,
+        expiresAt: addDaysIso(trialDays),
+        createdAt: new Date().toISOString(),
+      };
 
-    store.students.unshift(newStudent);
-    const { profile, bot } = ensureProfileAndBotInStore(store, newStudent);
-    saveStore(store);
-    await safeCloudSync(() =>
-      syncStudentAndBot(newStudent, profile, bot, password)
-    );
+      const profile: StoredStudentProfile = {
+        id: studentId,
+        userId: studentId,
+        fullName: cleanUsername,
+        username: cleanUsername,
+        age: numAge,
+        email: cleanGmail,
+        avatarUrl: DEFAULT_AVATAR_URL,
+      };
+      const bot: StoredBot = {
+        id: crypto.randomUUID(),
+        userId: studentId,
+        botName: 'رفيقي الشخصي',
+        greeting: `أهلاً ${profile.fullName}! أنا رفيقي الخاص بك، أساعدك في فهم دروسك وملفاتك فقط.`,
+      };
 
-    const token = signStudentToken({
-      studentId: newStudent.id,
-      username: newStudent.username,
-      email: newStudent.email,
-    });
+      await safeCloudSync(() =>
+        syncStudentAndBot(newStudent, profile, bot, password)
+      );
 
-    res.json({
-      token,
-      student: {
-        id: newStudent.id,
+      store.students.unshift(newStudent);
+      store.studentProfiles[studentId] = profile;
+      store.studentBots[studentId] = bot;
+      saveStore(store);
+
+      const token = signStudentToken({
+        studentId: newStudent.id,
         username: newStudent.username,
         email: newStudent.email,
-        age: newStudent.age,
-        status: newStudent.status,
-        planName: newStudent.planName,
-        expiresAt: newStudent.expiresAt,
-        createdAt: newStudent.createdAt,
-      },
-      profile,
-      bot,
-    });
-  });
-
-  app.post('/api/students/login', async (req: Request, res: Response) => {
-    const { identifier, password } = req.body as {
-      identifier?: string;
-      password?: string;
-    };
-
-    const cleanId = (identifier || '').trim().toLowerCase();
-    if (!cleanId || !password) {
-      res.status(400).json({
-        error: 'يرجى إدخال اسم المستخدم أو الجيميل مع كلمة المرور.',
       });
-      return;
-    }
 
-    const store = loadStore();
-    const found = store.students.find(
-      (s) =>
-        s.email.toLowerCase() === cleanId ||
-        s.username.toLowerCase() === cleanId
-    );
-
-    if (!found) {
-      res.status(401).json({
-        error: 'اسم المستخدم أو الجيميل أو كلمة المرور غير صحيحة.',
+      res.json({
+        token,
+        student: {
+          id: newStudent.id,
+          username: newStudent.username,
+          email: newStudent.email,
+          age: newStudent.age,
+          status: newStudent.status,
+          planName: newStudent.planName,
+          expiresAt: newStudent.expiresAt,
+          createdAt: newStudent.createdAt,
+        },
+        profile,
+        bot,
       });
-      return;
-    }
+    })
+  );
 
-    if (found.status === 'suspended') {
-      res.status(403).json({
-        error:
-          'تم إيقاف حسابك من قبل إدارة المنصة. تواصل عبر واتساب لإعادة التفعيل.',
-      });
-      return;
-    }
+  app.post(
+    '/api/students/login',
+    handleAsync(async (req: Request, res: Response) => {
+      const { identifier, password } = req.body as {
+        identifier?: string;
+        password?: string;
+      };
 
-    let valid = false;
-    let shouldSync = false;
-    if (found.passwordHash) {
-      valid = verifyPassword(password, found.passwordHash);
-    } else if (found.email) {
-      const { data } = await supabaseAuth.auth.signInWithPassword({
-        email: found.email,
-        password,
-      });
-      if (data?.user) {
-        valid = true;
-        found.passwordHash = hashPassword(password);
-        saveStore(store);
-        shouldSync = true;
+      const cleanId = (identifier || '').trim().toLowerCase();
+      if (!cleanId || !password) {
+        res.status(400).json({
+          error: 'يرجى إدخال اسم المستخدم أو الجيميل مع كلمة المرور.',
+        });
+        return;
       }
-    }
 
-    if (!valid) {
-      res.status(401).json({
-        error: 'اسم المستخدم أو الجيميل أو كلمة المرور غير صحيحة.',
-      });
-      return;
-    }
+      const store = loadStore();
+      const found = store.students.find(
+        (s) =>
+          s.email.toLowerCase() === cleanId ||
+          s.username.toLowerCase() === cleanId
+      );
 
-    const { profile, bot, changed } = ensureProfileAndBotInStore(store, found);
-    if (shouldSync || changed) {
-      await safeCloudSync(() => syncStudentAndBot(found, profile, bot));
-    }
+      if (!found) {
+        res.status(401).json({
+          error: 'اسم المستخدم أو الجيميل أو كلمة المرور غير صحيحة.',
+        });
+        return;
+      }
 
-    const token = signStudentToken({
-      studentId: found.id,
-      username: found.username,
-      email: found.email,
-    });
+      if (found.status === 'suspended') {
+        res.status(403).json({
+          error:
+            'تم إيقاف حسابك من قبل إدارة المنصة. تواصل عبر واتساب لإعادة التفعيل.',
+        });
+        return;
+      }
 
-    res.json({
-      token,
-      student: {
-        id: found.id,
+      let valid = false;
+      let shouldSync = false;
+      if (found.passwordHash) {
+        valid = verifyPassword(password, found.passwordHash);
+      } else if (found.email) {
+        const { data } = await supabaseAuth.auth.signInWithPassword({
+          email: found.email,
+          password,
+        });
+        if (data?.user) {
+          valid = true;
+          found.passwordHash = hashPassword(password);
+          saveStore(store);
+          shouldSync = true;
+        }
+      }
+
+      if (!valid) {
+        res.status(401).json({
+          error: 'اسم المستخدم أو الجيميل أو كلمة المرور غير صحيحة.',
+        });
+        return;
+      }
+
+      const { profile, bot, changed } = ensureProfileAndBotInStore(store, found);
+      if (shouldSync || changed) {
+        await safeCloudSync(() => syncStudentAndBot(found, profile, bot));
+      }
+
+      const token = signStudentToken({
+        studentId: found.id,
         username: found.username,
         email: found.email,
-        age: found.age,
-        status: found.status,
-        planName: found.planName,
-        expiresAt: found.expiresAt,
-        createdAt: found.createdAt,
-      },
-      profile,
-      bot,
-    });
-  });
+      });
+
+      res.json({
+        token,
+        student: {
+          id: found.id,
+          username: found.username,
+          email: found.email,
+          age: found.age,
+          status: found.status,
+          planName: found.planName,
+          expiresAt: found.expiresAt,
+          createdAt: found.createdAt,
+        },
+        profile,
+        bot,
+      });
+    })
+  );
 
   // Change Student Password Only
   app.post(
     '/api/students/change-password',
     requireAuth,
-    async (req: AuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
       const { newPassword, confirmPassword } = req.body as {
         newPassword?: string;
         confirmPassword?: string;
@@ -726,7 +790,6 @@ export function createExpressApiApp(): Express {
       }
 
       student.passwordHash = hashPassword(newPassword);
-      saveStore(store);
       await safeCloudSync(() =>
         syncStudentAndBot(
           student,
@@ -734,8 +797,9 @@ export function createExpressApiApp(): Express {
           store.studentBots[student.id]
         )
       );
+      saveStore(store);
       res.json({ ok: true });
-    }
+    })
   );
 
   // ---------------- STUDENT ISOLATED DATA ENDPOINTS ----------------
@@ -743,7 +807,7 @@ export function createExpressApiApp(): Express {
   app.get(
     '/api/student-data/bootstrap',
     requireAuth,
-    async (req: AuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
       const store = loadStore();
       const userId = req.userId!;
       const student = store.students.find((s) => s.id === userId) || null;
@@ -833,13 +897,13 @@ export function createExpressApiApp(): Express {
           : null,
         notifications,
       });
-    }
+    })
   );
 
   app.put(
     '/api/student-data/profile',
     requireAuth,
-    async (req: AuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
       const { fullName, avatarUrl } = req.body as {
         fullName?: string;
         avatarUrl?: string;
@@ -857,7 +921,6 @@ export function createExpressApiApp(): Express {
       if (avatarUrl !== undefined) {
         profile.avatarUrl = avatarUrl;
       }
-      saveStore(store);
 
       const student = store.students.find((s) => s.id === userId);
       if (student) {
@@ -865,14 +928,15 @@ export function createExpressApiApp(): Express {
           syncStudentAndBot(student, profile, store.studentBots[userId])
         );
       }
+      saveStore(store);
       res.json({ profile });
-    }
+    })
   );
 
   app.post(
     '/api/student-data/lessons',
     requireAuth,
-    async (req: AuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
       const { title, videoUrl, platform, author, summary, content, publishedAt } =
         req.body as {
           title: string;
@@ -898,32 +962,32 @@ export function createExpressApiApp(): Express {
         createdAt: now,
       };
       const store = loadStore();
+      await safeCloudSync(() => syncLesson(lesson));
       store.studentLessons.unshift(lesson);
       saveStore(store);
-      await safeCloudSync(() => syncLesson(lesson));
       res.json({ lesson });
-    }
+    })
   );
 
   app.delete(
     '/api/student-data/lessons/:id',
     requireAuth,
-    async (req: AuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
       const id = String(req.params.id || '');
       const store = loadStore();
+      await safeCloudSync(() => removeLessonFromSupabase(id, req.userId!));
       store.studentLessons = store.studentLessons.filter(
         (l) => !(l.id === id && l.userId === req.userId)
       );
       saveStore(store);
-      await safeCloudSync(() => removeLessonFromSupabase(id, req.userId!));
       res.json({ ok: true });
-    }
+    })
   );
 
   app.post(
     '/api/student-data/files',
     requireAuth,
-    async (req: AuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
       const {
         lessonId,
         fileName,
@@ -953,11 +1017,11 @@ export function createExpressApiApp(): Express {
         createdAt: new Date().toISOString(),
       };
       const store = loadStore();
+      await safeCloudSync(() => syncFile(file));
       store.studentFiles.unshift(file);
       saveStore(store);
-      await safeCloudSync(() => syncFile(file));
       res.json({ file });
-    }
+    })
   );
 
   app.get(
@@ -982,7 +1046,7 @@ export function createExpressApiApp(): Express {
   app.post(
     '/api/student-data/chats',
     requireAuth,
-    async (req: AuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
       const { lessonId, role, content, mode } = req.body as {
         lessonId?: string | null;
         role: 'user' | 'assistant';
@@ -1000,17 +1064,17 @@ export function createExpressApiApp(): Express {
         createdAt: new Date().toISOString(),
       };
       const store = loadStore();
+      await safeCloudSync(() => syncChat(msg));
       store.studentChats.push(msg);
       saveStore(store);
-      await safeCloudSync(() => syncChat(msg));
       res.json({ chat: msg });
-    }
+    })
   );
 
   app.post(
     '/api/student-data/quizzes',
     requireAuth,
-    async (req: AuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
       const { lessonId, lessonTitle, score, totalQuestions, questions } =
         req.body as {
           lessonId?: string | null;
@@ -1037,17 +1101,17 @@ export function createExpressApiApp(): Express {
         createdAt: new Date().toISOString(),
       };
       const store = loadStore();
+      await safeCloudSync(() => syncQuiz(quiz));
       store.studentQuizzes.unshift(quiz);
       saveStore(store);
-      await safeCloudSync(() => syncQuiz(quiz));
       res.json({ quiz });
-    }
+    })
   );
 
   app.post(
     '/api/student-data/study-plans',
     requireAuth,
-    async (req: AuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
       const { summaryNote, days } = req.body as {
         summaryNote: string;
         days: Array<{
@@ -1068,17 +1132,17 @@ export function createExpressApiApp(): Express {
         createdAt: new Date().toISOString(),
       };
       const store = loadStore();
+      await safeCloudSync(() => syncStudyPlan(plan));
       store.studentStudyPlans.unshift(plan);
       saveStore(store);
-      await safeCloudSync(() => syncStudyPlan(plan));
       res.json({ plan });
-    }
+    })
   );
 
   app.put(
     '/api/student-data/study-plans/:id',
     requireAuth,
-    async (req: AuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AuthenticatedRequest, res: Response) => {
       const id = String(req.params.id || '');
       const { summaryNote, days } = req.body as {
         summaryNote?: string;
@@ -1102,10 +1166,10 @@ export function createExpressApiApp(): Express {
       }
       if (summaryNote !== undefined) plan.summaryNote = summaryNote;
       if (days !== undefined) plan.days = days;
-      saveStore(store);
       await safeCloudSync(() => syncStudyPlan(plan));
+      saveStore(store);
       res.json({ plan });
-    }
+    })
   );
 
   // ---------------- OWNER & DEPUTY AUTH + DASHBOARD APIs ----------------
@@ -1116,50 +1180,54 @@ export function createExpressApiApp(): Express {
     res.json({ initialized: Boolean(store.owner) });
   });
 
-  app.post('/api/owner/setup', async (req: Request, res: Response) => {
-    const { username, password, confirmPassword } = req.body as {
-      username?: string;
-      password?: string;
-      confirmPassword?: string;
-    };
+  app.post(
+    '/api/owner/setup',
+    handleAsync(async (req: Request, res: Response) => {
+      const { username, password, confirmPassword } = req.body as {
+        username?: string;
+        password?: string;
+        confirmPassword?: string;
+      };
 
-    const store = loadStore();
-    if (store.owner) {
-      res.status(409).json({
-        error: 'تم إعداد حساب المالك مسبقاً. يرجى تسجيل الدخول.',
-      });
-      return;
-    }
+      const store = loadStore();
+      if (store.owner) {
+        res.status(409).json({
+          error: 'تم إعداد حساب المالك مسبقاً. يرجى تسجيل الدخول.',
+        });
+        return;
+      }
 
-    const cleanUser = (username || '').trim();
-    if (!cleanUser || cleanUser.length < 2) {
-      res.status(400).json({ error: 'يرجى إدخال اسم مستخدم صحيح للمالك.' });
-      return;
-    }
-    if (!password || password.length < 6) {
-      res
-        .status(400)
-        .json({ error: 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.' });
-      return;
-    }
-    if (password !== confirmPassword) {
-      res.status(400).json({ error: 'كلمتا المرور غير متطابقتين.' });
-      return;
-    }
+      const cleanUser = (username || '').trim();
+      if (!cleanUser || cleanUser.length < 2) {
+        res.status(400).json({ error: 'يرجى إدخال اسم مستخدم صحيح للمالك.' });
+        return;
+      }
+      if (!password || password.length < 6) {
+        res
+          .status(400)
+          .json({ error: 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.' });
+        return;
+      }
+      if (password !== confirmPassword) {
+        res.status(400).json({ error: 'كلمتا المرور غير متطابقتين.' });
+        return;
+      }
 
-    const now = new Date().toISOString();
-    store.owner = {
-      username: cleanUser,
-      passwordHash: hashPassword(password),
-      createdAt: now,
-      updatedAt: now,
-    };
-    saveStore(store);
-    await safeCloudSync(() => syncOwner(store.owner!));
+      const now = new Date().toISOString();
+      const ownerRecord = {
+        username: cleanUser,
+        passwordHash: hashPassword(password),
+        createdAt: now,
+        updatedAt: now,
+      };
+      await safeCloudSync(() => syncOwner(ownerRecord));
+      store.owner = ownerRecord;
+      saveStore(store);
 
-    const token = signAdminToken({ role: 'owner', username: cleanUser });
-    res.json({ token, role: 'owner', username: cleanUser });
-  });
+      const token = signAdminToken({ role: 'owner', username: cleanUser });
+      res.json({ token, role: 'owner', username: cleanUser });
+    })
+  );
 
   app.post('/api/owner/login', (req: Request, res: Response) => {
     const { username, password } = req.body as {
@@ -1261,7 +1329,7 @@ export function createExpressApiApp(): Express {
   app.put(
     '/api/owner/trial-days',
     requireAdmin,
-    async (req: AdminAuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AdminAuthenticatedRequest, res: Response) => {
       const days = Number((req.body as { days?: number }).days);
       if (!Number.isFinite(days) || days < 0 || days > 365) {
         res
@@ -1271,21 +1339,20 @@ export function createExpressApiApp(): Express {
       }
 
       const store = loadStore();
-      store.siteSettings.freeTrialDays = Math.round(days);
+      const nextDays = Math.round(days);
+      await safeCloudSync(() => syncSiteSettings(nextDays));
+      store.siteSettings.freeTrialDays = nextDays;
       store.siteSettings.updatedAt = new Date().toISOString();
       saveStore(store);
-      await safeCloudSync(() =>
-        syncSiteSettings(store.siteSettings.freeTrialDays)
-      );
 
       res.json({ freeTrialDays: store.siteSettings.freeTrialDays });
-    }
+    })
   );
 
   app.post(
     '/api/owner/students',
     requireAdmin,
-    async (req: AdminAuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AdminAuthenticatedRequest, res: Response) => {
       const { username, email, age, password, status, planName } = req.body as {
         username?: string;
         email?: string;
@@ -1334,8 +1401,9 @@ export function createExpressApiApp(): Express {
           ? planToDays(chosenPlan)
           : store.siteSettings.freeTrialDays;
 
+      const studentId = crypto.randomUUID();
       const student: StudentDirectoryRecord = {
-        id: crypto.randomUUID(),
+        id: studentId,
         username: cleanUsername,
         email: cleanEmail,
         age: Number(age) || 18,
@@ -1346,12 +1414,30 @@ export function createExpressApiApp(): Express {
         createdAt: new Date().toISOString(),
       };
 
-      store.students.unshift(student);
-      const { profile, bot } = ensureProfileAndBotInStore(store, student);
-      saveStore(store);
+      const profile: StoredStudentProfile = {
+        id: studentId,
+        userId: studentId,
+        fullName: cleanUsername,
+        username: cleanUsername,
+        age: student.age,
+        email: cleanEmail,
+        avatarUrl: DEFAULT_AVATAR_URL,
+      };
+      const bot: StoredBot = {
+        id: crypto.randomUUID(),
+        userId: studentId,
+        botName: 'رفيقي الشخصي',
+        greeting: `أهلاً ${profile.fullName}! أنا رفيقي الخاص بك، أساعدك في فهم دروسك وملفاتك فقط.`,
+      };
+
       await safeCloudSync(() =>
         syncStudentAndBot(student, profile, bot, password)
       );
+
+      store.students.unshift(student);
+      store.studentProfiles[studentId] = profile;
+      store.studentBots[studentId] = bot;
+      saveStore(store);
 
       res.json({
         student: {
@@ -1365,13 +1451,13 @@ export function createExpressApiApp(): Express {
           createdAt: student.createdAt,
         },
       });
-    }
+    })
   );
 
   app.patch(
     '/api/owner/students/:id/status',
     requireAdmin,
-    async (req: AdminAuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AdminAuthenticatedRequest, res: Response) => {
       const id = String(req.params.id || '');
       const { status } = req.body as {
         status?: 'trial' | 'active' | 'suspended';
@@ -1390,7 +1476,6 @@ export function createExpressApiApp(): Express {
       }
 
       student.status = status;
-      saveStore(store);
       await safeCloudSync(() =>
         syncStudentAndBot(
           student,
@@ -1398,17 +1483,23 @@ export function createExpressApiApp(): Express {
           store.studentBots[student.id]
         )
       );
+      saveStore(store);
       res.json({ student });
-    }
+    })
   );
 
   app.delete(
     '/api/owner/students/:id',
     requireAdmin,
-    async (req: AdminAuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AdminAuthenticatedRequest, res: Response) => {
       const id = String(req.params.id || '');
       const store = loadStore();
       const before = store.students.length;
+      if (!store.students.some((s) => s.id === id)) {
+        res.status(404).json({ error: 'لم يتم العثور على الطالب.' });
+        return;
+      }
+      await safeCloudSync(() => removeStudentFromSupabase(id));
       store.students = store.students.filter((s) => s.id !== id);
       if (store.students.length === before) {
         res.status(404).json({ error: 'لم يتم العثور على الطالب.' });
@@ -1424,15 +1515,14 @@ export function createExpressApiApp(): Express {
         (p) => p.userId !== id
       );
       saveStore(store);
-      await safeCloudSync(() => removeStudentFromSupabase(id));
       res.json({ deletedId: id });
-    }
+    })
   );
 
   app.post(
     '/api/owner/students/:id/renew',
     requireAdmin,
-    async (req: AdminAuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AdminAuthenticatedRequest, res: Response) => {
       const id = String(req.params.id || '');
       const { planName } = req.body as { planName?: string };
       const chosenPlan = planName || 'اشتراك شهري';
@@ -1448,7 +1538,6 @@ export function createExpressApiApp(): Express {
       student.status = 'active';
       student.planName = chosenPlan;
       student.expiresAt = addDaysIso(days);
-      saveStore(store);
       await safeCloudSync(() =>
         syncStudentAndBot(
           student,
@@ -1456,15 +1545,16 @@ export function createExpressApiApp(): Express {
           store.studentBots[student.id]
         )
       );
+      saveStore(store);
 
       res.json({ student });
-    }
+    })
   );
 
   app.post(
     '/api/owner/notifications',
     requireAdmin,
-    async (req: AdminAuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AdminAuthenticatedRequest, res: Response) => {
       const { target, title, message } = req.body as {
         target?: string;
         title?: string;
@@ -1484,18 +1574,18 @@ export function createExpressApiApp(): Express {
         message: message.trim(),
         createdAt: new Date().toISOString(),
       };
+      await safeCloudSync(() => syncNotification(note));
       store.notifications.unshift(note);
       saveStore(store);
-      await safeCloudSync(() => syncNotification(note));
 
       res.json({ notification: note });
-    }
+    })
   );
 
   app.patch(
     '/api/owner/subscription-requests/:id',
     requireAdmin,
-    async (req: AdminAuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AdminAuthenticatedRequest, res: Response) => {
       const id = String(req.params.id || '');
       const store = loadStore();
       const reqItem = store.subscriptionRequests.find((r) => r.id === id);
@@ -1504,16 +1594,16 @@ export function createExpressApiApp(): Express {
         return;
       }
       reqItem.status = 'handled';
-      saveStore(store);
       await safeCloudSync(() => syncSubscriptionRequest(reqItem));
+      saveStore(store);
       res.json({ request: reqItem });
-    }
+    })
   );
 
   app.put(
     '/api/owner/credentials',
     requireAdmin,
-    async (req: AdminAuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AdminAuthenticatedRequest, res: Response) => {
       if (req.admin?.role !== 'owner') {
         res.status(403).json({ error: 'هذا الإجراء متاح للمالك الأساسي فقط.' });
         return;
@@ -1549,21 +1639,21 @@ export function createExpressApiApp(): Express {
         store.owner.passwordHash = hashPassword(newPassword);
       }
       store.owner.updatedAt = new Date().toISOString();
-      saveStore(store);
       await safeCloudSync(() => syncOwner(store.owner!));
+      saveStore(store);
 
       const newToken = signAdminToken({
         role: 'owner',
         username: store.owner.username,
       });
       res.json({ username: store.owner.username, token: newToken });
-    }
+    })
   );
 
   app.post(
     '/api/owner/deputies',
     requireAdmin,
-    async (req: AdminAuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AdminAuthenticatedRequest, res: Response) => {
       if (req.admin?.role !== 'owner') {
         res.status(403).json({ error: 'إضافة نائب متاحة للمالك الأساسي فقط.' });
         return;
@@ -1599,9 +1689,9 @@ export function createExpressApiApp(): Express {
         passwordHash: hashPassword(password),
         createdAt: new Date().toISOString(),
       };
+      await safeCloudSync(() => syncDeputy(deputy));
       store.deputies.push(deputy);
       saveStore(store);
-      await safeCloudSync(() => syncDeputy(deputy));
 
       res.json({
         deputy: {
@@ -1610,24 +1700,24 @@ export function createExpressApiApp(): Express {
           createdAt: deputy.createdAt,
         },
       });
-    }
+    })
   );
 
   app.delete(
     '/api/owner/deputies/:id',
     requireAdmin,
-    async (req: AdminAuthenticatedRequest, res: Response) => {
+    handleAsync(async (req: AdminAuthenticatedRequest, res: Response) => {
       if (req.admin?.role !== 'owner') {
         res.status(403).json({ error: 'هذا الإجراء متاح للمالك الأساسي فقط.' });
         return;
       }
       const id = String(req.params.id || '');
       const store = loadStore();
+      await safeCloudSync(() => removeDeputyFromSupabase(id));
       store.deputies = store.deputies.filter((d) => d.id !== id);
       saveStore(store);
-      await safeCloudSync(() => removeDeputyFromSupabase(id));
       res.json({ deletedId: id });
-    }
+    })
   );
 
   // ---------------- STUDENT AI ENDPOINTS ----------------
@@ -2513,6 +2603,24 @@ ${quizList || 'لم يجرِ اختبارات بعد.'}
         console.error('TTS error:', err);
         const formatted = formatGeminiError(err);
         res.status(formatted.status).json({ error: formatted.message });
+      }
+    }
+  );
+
+  app.use(
+    (
+      err: unknown,
+      _req: Request,
+      res: Response,
+      _next: NextFunction
+    ) => {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'حدث خطأ غير متوقع في الخادم أو قاعدة البيانات.';
+      console.error('API route error:', message);
+      if (!res.headersSent) {
+        res.status(503).json({ error: message });
       }
     }
   );
